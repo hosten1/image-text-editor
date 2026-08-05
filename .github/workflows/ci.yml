@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      # opencv-python links against libGL and libglib at import time. A
+      # headless runner has neither, and the failure looks like a broken
+      # install rather than a missing system library.
+      - name: OpenCV's system libraries
+        run: sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0
+
+      - run: python -m pip install --upgrade pip
+      - run: pip install -r requirements.txt pytest
+
+      # pytest.ini pins testpaths to tests/ and excludes the vendored ComfyUI
+      # checkout and the local virtualenvs. Without it a bare pytest here
+      # collects all of that and dies before reaching this project's own tests.
+      - run: pytest -q
