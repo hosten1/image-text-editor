@@ -195,7 +195,7 @@ class FontSampler:
         if font_matches:
             best_family = font_matches[0]["family"]
         else:
-            best_family = "DejaVu Serif" if is_serif else "DejaVu Sans"
+            best_family = self._pick_default_family(is_serif)
 
         # ── Groq vision LLM (font ID + OCR) ──────────────────
         groq_info = self._groq_identify(sample_out)
@@ -354,40 +354,46 @@ class FontSampler:
             return None
         key = groq_family.lower().strip()
 
-        # Aliases: { groq output → equivalent installed font }
+        # Aliases: { groq output → equivalent installed fonts, in preference order }
+        # First match that is actually installed on this OS wins (Linux fonts
+        # first, then common macOS / Windows families).
         aliases = {
-            "arial":            "Liberation Sans",
-            "helvetica":        "Liberation Sans",
-            "helvetica neue":   "Liberation Sans",
-            "sans serif":       "DejaVu Sans",
-            "sans-serif":       "DejaVu Sans",
-            "times":            "Liberation Serif",
-            "times new roman":  "Liberation Serif",
-            "serif":            "DejaVu Serif",
-            "courier":          "Liberation Mono",
-            "courier new":      "Liberation Mono",
-            "monospace":        "DejaVu Sans Mono",
-            "roboto":           "Roboto",
-            "open sans":        "Open Sans",
-            "noto sans":        "Noto Sans",
-            "noto serif":       "Noto Serif",
-            "georgia":          "DejaVu Serif",
-            "verdana":          "DejaVu Sans",
-            "tahoma":           "DejaVu Sans",
-            "calibri":          "Liberation Sans",
-            "cambria":          "DejaVu Serif",
-            "trebuchet ms":     "DejaVu Sans",
-            "comic sans":       "DejaVu Sans",
-            "comic sans ms":    "DejaVu Sans",
-            "impact":           "DejaVu Sans",
-            "ubuntu":           "Ubuntu",
-            "dejavu sans":      "DejaVu Sans",
-            "dejavu serif":     "DejaVu Serif",
-            "liberation sans":  "Liberation Sans",
-            "liberation serif": "Liberation Serif",
+            "arial":            ["Arial", "Liberation Sans", "Helvetica", "DejaVu Sans"],
+            "helvetica":        ["Helvetica", "Helvetica Neue", "Liberation Sans", "Arial", "DejaVu Sans"],
+            "helvetica neue":   ["Helvetica Neue", "Helvetica", "Liberation Sans", "Arial", "DejaVu Sans"],
+            "sans serif":       ["DejaVu Sans", "Helvetica", "Arial", "Liberation Sans"],
+            "sans-serif":       ["DejaVu Sans", "Helvetica", "Arial", "Liberation Sans"],
+            "times":            ["Times New Roman", "Times", "Liberation Serif", "DejaVu Serif"],
+            "times new roman":  ["Times New Roman", "Times", "Liberation Serif", "DejaVu Serif"],
+            "serif":            ["DejaVu Serif", "Times New Roman", "Times", "Liberation Serif"],
+            "courier":          ["Courier New", "Courier", "Liberation Mono", "DejaVu Sans Mono"],
+            "courier new":      ["Courier New", "Courier", "Liberation Mono", "DejaVu Sans Mono"],
+            "monospace":        ["DejaVu Sans Mono", "Courier New", "Liberation Mono", "Menlo"],
+            "roboto":           ["Roboto"],
+            "open sans":        ["Open Sans"],
+            "noto sans":        ["Noto Sans"],
+            "noto serif":       ["Noto Serif"],
+            "georgia":          ["Georgia", "DejaVu Serif", "Times New Roman"],
+            "verdana":          ["Verdana", "DejaVu Sans", "Arial"],
+            "tahoma":           ["Tahoma", "Verdana", "DejaVu Sans", "Arial"],
+            "calibri":          ["Calibri", "Liberation Sans", "Arial", "DejaVu Sans"],
+            "cambria":          ["Cambria", "Georgia", "DejaVu Serif"],
+            "trebuchet ms":     ["Trebuchet MS", "DejaVu Sans", "Arial"],
+            "comic sans":       ["Comic Sans MS", "DejaVu Sans"],
+            "comic sans ms":    ["Comic Sans MS", "DejaVu Sans"],
+            "impact":           ["Impact", "DejaVu Sans", "Arial"],
+            "ubuntu":           ["Ubuntu"],
+            "dejavu sans":      ["DejaVu Sans", "Arial", "Helvetica"],
+            "dejavu serif":     ["DejaVu Serif", "Times New Roman", "Times"],
+            "liberation sans":  ["Liberation Sans", "Arial", "Helvetica"],
+            "liberation serif": ["Liberation Serif", "Times New Roman", "Times"],
         }
         if key in aliases:
-            return self._verify_font(aliases[key])
+            for candidate in aliases[key]:
+                found = self._verify_font(candidate)
+                if found:
+                    return found
+            return None
 
         # Try direct fuzzy match against installed fonts
         font_map = self.text_tool._get_font_map()
@@ -404,6 +410,21 @@ class FontSampler:
             if fl in name.lower():
                 return family   # return the canonical name we passed in
         return None
+
+    def _pick_default_family(self, is_serif: bool) -> str:
+        """Pick a sensible default family that is actually installed here."""
+        font_map = self.text_tool._get_font_map()
+        prefs = (
+            ["Times New Roman", "Times", "Liberation Serif", "DejaVu Serif", "Georgia"]
+            if is_serif else
+            ["Arial", "Helvetica", "Liberation Sans", "DejaVu Sans"]
+        )
+        for pref in prefs:
+            pl = pref.lower()
+            for name in font_map:
+                if pl in name.lower():
+                    return pref
+        return next(iter(font_map), "DejaVu Sans")
 
     # ── Helpers ──────────────────────────────────────────────
     @staticmethod

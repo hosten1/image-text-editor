@@ -11,42 +11,61 @@ log() { echo "[$(ts)] $*" | tee -a install.log; }
 
 log "=== No-sudo install starting ==="
 log "Base: $BASE_DIR"
+OS_NAME="$(uname -s)"
+
+# Prefer Python 3.11/3.12 (IOPaint's pinned Pillow 9.5 has wheels up to 3.11 on macOS)
+PYTHON_BIN="${PYTHON_BIN:-$(command -v python3.12 || command -v python3.11 || command -v python3.13 || command -v python3.10 || command -v python3)}"
+log "Python: $($PYTHON_BIN --version) ($PYTHON_BIN)"
 
 # ── 1. Create venvs ──────────────────────────────────────────
 for venv in venv_iopaint venv_app; do
     if [ ! -d "$venv" ]; then
         log "Creating $venv..."
-        python3 -m venv "$venv"
+        "$PYTHON_BIN" -m venv "$venv"
     fi
 done
 
 # ── 2. IOPaint venv (PyTorch + IOPaint) ──────────────────────
-log "=== Installing IOPaint + PyTorch nightly cu128 (large download) ==="
-source venv_iopaint/bin/activate
-pip install --upgrade pip wheel -q 2>&1 | tail -3 | tee -a install.log
+if [ "$OS_NAME" = "Darwin" ]; then
+    log "=== Installing PyTorch (MPS/CPU) + IOPaint (large download) ==="
+    source venv_iopaint/bin/activate
+    pip install --upgrade pip wheel -q 2>&1 | tail -3 | tee -a install.log
+    pip install torch torchvision 2>&1 | tail -5 | tee -a install.log
+    log "Installing IOPaint..."
+    pip install iopaint 2>&1 | tail -5 | tee -a install.log
+    log "Testing IOPaint import..."
+    python3 -c "
+import torch, iopaint
+print(f'  torch={torch.__version__}  mps={getattr(torch.backends, \"mps\", None) is not None and torch.backends.mps.is_available()}  cuda={torch.cuda.is_available()}')
+print('  iopaint module loaded OK')
+" 2>&1 | tee -a install.log
+    deactivate
+else
+    log "=== Installing IOPaint + PyTorch nightly cu128 (large download) ==="
+    source venv_iopaint/bin/activate
+    pip install --upgrade pip wheel -q 2>&1 | tail -3 | tee -a install.log
 
-log "Installing PyTorch nightly cu128 (~3 GB, may take 5-10 min)..."
-pip install --pre torch torchvision torchaudio \
-    --index-url https://download.pytorch.org/whl/nightly/cu128 \
-    2>&1 | tail -5 | tee -a install.log || {
-        log "WARN: nightly cu128 failed, trying cu124 stable..."
-        pip install torch torchvision torchaudio \
-            --index-url https://download.pytorch.org/whl/cu124 \
-            2>&1 | tail -5 | tee -a install.log
-    }
+    log "Installing PyTorch nightly cu128 (~3 GB, may take 5-10 min)..."
+    pip install --pre torch torchvision torchaudio \
+        --index-url https://download.pytorch.org/whl/nightly/cu128 \
+        2>&1 | tail -5 | tee -a install.log || {
+            log "WARN: nightly cu128 failed, trying cu124 stable..."
+            pip install torch torchvision torchaudio \
+                --index-url https://download.pytorch.org/whl/cu124 \
+                2>&1 | tail -5 | tee -a install.log
+        }
 
-log "Installing IOPaint + diffusers..."
-pip install iopaint diffusers transformers accelerate safetensors \
-    opencv-python-headless Pillow requests \
-    2>&1 | tail -5 | tee -a install.log
+    log "Installing IOPaint..."
+    pip install iopaint 2>&1 | tail -5 | tee -a install.log
 
-log "Testing IOPaint import + CUDA..."
-python3 -c "
+    log "Testing IOPaint import + CUDA..."
+    python3 -c "
 import torch, iopaint
 print(f'  torch={torch.__version__}  cuda={torch.cuda.is_available()}  device={torch.cuda.get_device_name(0) if torch.cuda.is_available() else \"cpu\"}')
 print(f'  iopaint module loaded OK')
 " 2>&1 | tee -a install.log
-deactivate
+    deactivate
+fi
 
 # ── 3. Flask app venv ────────────────────────────────────────
 log "=== Installing Flask app deps ==="
@@ -62,10 +81,14 @@ if [ "${SKIP_COMFYUI:-}" != "1" ] && [ ! -d "ComfyUI" ]; then
     python3 -m venv ComfyUI/venv
     source ComfyUI/venv/bin/activate
     pip install --upgrade pip wheel -q 2>&1 | tail -2 | tee -a install.log
-    pip install --pre torch torchvision torchaudio \
-        --index-url https://download.pytorch.org/whl/nightly/cu128 \
-        2>&1 | tail -3 | tee -a install.log || \
-    pip install torch torchvision torchaudio -q 2>&1 | tail -3 | tee -a install.log
+    if [ "$OS_NAME" = "Darwin" ]; then
+        pip install torch torchvision 2>&1 | tail -3 | tee -a install.log
+    else
+        pip install --pre torch torchvision torchaudio \
+            --index-url https://download.pytorch.org/whl/nightly/cu128 \
+            2>&1 | tail -3 | tee -a install.log || \
+        pip install torch torchvision torchaudio -q 2>&1 | tail -3 | tee -a install.log
+    fi
     pip install -r ComfyUI/requirements.txt 2>&1 | tail -3 | tee -a install.log
 
     # Symlink shared model dirs

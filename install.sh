@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # ============================================================
 #  Image Text Editor — Master Install Script
-#  RTX 5050 / Linux / CUDA 12.x
+#  Supports: macOS (Apple Silicon / Intel) and Linux (CUDA / CPU)
+#
+#  Env options:
+#    PYTHON_BIN=/path/to/python3.12   force a Python interpreter (uses existing Pythons only)
+#    SKIP_COMFYUI=1                   skip the optional ComfyUI install
+#    DOWNLOAD_SD_MODEL=1              also download the 4 GB SD1.5 inpainting model
+#    INSTALL_TESSERACT=0              skip the optional brew install of tesseract
 # ============================================================
 set -euo pipefail
 
@@ -13,102 +19,169 @@ success() { echo -e "\033[1;32m[OK]\033[0m $*"   | tee -a "$LOG"; }
 warn()    { echo -e "\033[1;33m[WARN]\033[0m $*"  | tee -a "$LOG"; }
 error()   { echo -e "\033[1;31m[ERR]\033[0m $*"   | tee -a "$LOG"; exit 1; }
 
+OS_NAME="$(uname -s)"      # Darwin / Linux
+ARCH_NAME="$(uname -m)"    # arm64 / x86_64
+
 echo "================================================================"
 echo "  Image Text Editor – Full Install"
 echo "  $(date)"
 echo "================================================================" | tee "$LOG"
 
+info "Platform: $OS_NAME ($ARCH_NAME)"
+
 # ── 1. System deps ───────────────────────────────────────────
 info "Checking system dependencies..."
 
-MISSING=()
-for cmd in python3 pip3 git curl wget; do
-    command -v "$cmd" &>/dev/null || MISSING+=("$cmd")
-done
+# Pick an existing Python that PyTorch / IOPaint support.
+# Prefer 3.12 (best wheel coverage) > 3.11 > 3.13 > 3.10.
+# NOTE: this script never installs a new Python — it uses what you already have.
+find_python() {
+    local cand
+    for cand in \
+        ${PYTHON_BIN:-} \
+        python3.12 python3.11 python3.13 python3.10 \
+        python3; do
+        [ -n "$cand" ] || continue
+        command -v "$cand" >/dev/null 2>&1 || continue
+        if "$cand" -c "import sys; sys.exit(0 if (3,10) <= sys.version_info[:2] <= (3,13) else 1)" 2>/dev/null; then
+            command -v "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
 
-if [ ${#MISSING[@]} -gt 0 ]; then
-    warn "Missing: ${MISSING[*]}. Installing via apt..."
-    sudo apt-get update -qq
-    sudo apt-get install -y python3 python3-pip python3-venv git curl wget \
-        libgl1-mesa-glx libglib2.0-0 libsm6 libxext6 libxrender-dev \
-        libopencv-dev ffmpeg fonts-liberation fonts-dejavu-core
-fi
+if [ "$OS_NAME" = "Darwin" ]; then
+    # macOS: Homebrew instead of apt. Never use sudo.
+    if ! command -v brew >/dev/null 2>&1; then
+        warn "Homebrew not found. Install it from https://brew.sh first if a dependency is missing."
+    fi
 
-PYTHON_VER=$(python3 --version | awk '{print $2}')
-info "Python: $PYTHON_VER"
+    PYTHON_BIN="$(find_python || true)"
+    [ -n "${PYTHON_BIN:-}" ] || error "No Python 3.10–3.13 found in PATH. Install one (e.g. brew install python@3.12) or pass PYTHON_BIN=/path/to/python3.12."
 
-# ── 2. CUDA check ────────────────────────────────────────────
-info "Checking CUDA..."
-if command -v nvidia-smi &>/dev/null; then
-    CUDA_VER=$(nvidia-smi | grep -oP "CUDA Version: \K[0-9.]+")
-    GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)
-    success "GPU: $GPU_NAME | CUDA: $CUDA_VER"
-
-    # RTX 50xx (Blackwell) requires CUDA ≥ 12.8 + PyTorch nightly
-    if echo "$GPU_NAME" | grep -qiE "RTX 50"; then
-        warn "RTX 50-series detected. Blackwell GPU requires PyTorch nightly + CUDA 12.8+."
-        warn "If torch install fails, run: setup/fix_rtx50.sh"
-        TORCH_INDEX="https://download.pytorch.org/whl/nightly/cu128"
-        TORCH_PKG="--pre torch torchvision torchaudio --index-url $TORCH_INDEX"
-    else
-        TORCH_INDEX="https://download.pytorch.org/whl/cu124"
-        TORCH_PKG="torch torchvision torchaudio --index-url $TORCH_INDEX"
+    # Optional but useful: tesseract for pixel-accurate word replacement.
+    if [ "${INSTALL_TESSERACT:-1}" = "1" ] && ! command -v tesseract >/dev/null 2>&1 && command -v brew >/dev/null 2>&1; then
+        info "Installing tesseract (OCR for replace-word) via Homebrew..."
+        brew install tesseract >>"$LOG" 2>&1 || warn "tesseract install failed — OCR word detection will fall back to Gemini/none."
     fi
 else
-    warn "nvidia-smi not found — will use CPU mode (slow)."
-    TORCH_PKG="torch torchvision torchaudio"
+    MISSING=()
+    for cmd in python3 git curl; do
+        command -v "$cmd" >/dev/null 2>&1 || MISSING+=("$cmd")
+    done
+    if [ ${#MISSING[@]} -gt 0 ]; then
+        warn "Missing: ${MISSING[*]}. Installing via apt..."
+        sudo apt-get update -qq
+        sudo apt-get install -y python3 python3-pip python3-venv git curl \
+            libgl1-mesa-glx libglib2.0-0 libsm6 libxext6 libxrender-dev \
+            libopencv-dev ffmpeg fonts-liberation fonts-dejavu-core
+    fi
+    if ! command -v tesseract >/dev/null 2>&1; then
+        warn "tesseract not found — optional OCR step will be skipped (apt install tesseract-ocr)."
+    fi
+    PYTHON_BIN="$(find_python || true)"
+    [ -n "${PYTHON_BIN:-}" ] || error "No Python 3.10–3.13 found."
+fi
+
+PYTHON_VER="$("$PYTHON_BIN" --version | awk '{print $2}')"
+info "Python: $PYTHON_VER ($PYTHON_BIN)"
+
+# ── 2. GPU / PyTorch build selection ─────────────────────────
+if [ "$OS_NAME" = "Darwin" ]; then
+    info "macOS detected — no CUDA; PyTorch will use Apple Silicon MPS / CPU."
+    TORCH_PKG="torch torchvision"
+else
+    info "Checking CUDA..."
+    if command -v nvidia-smi >/dev/null 2>&1; then
+        CUDA_VER=$(nvidia-smi | grep -oP "CUDA Version: \K[0-9.]+" || true)
+        GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)
+        success "GPU: $GPU_NAME | CUDA: $CUDA_VER"
+
+        # RTX 50xx (Blackwell) requires CUDA ≥ 12.8 + PyTorch nightly
+        if echo "$GPU_NAME" | grep -qiE "RTX 50"; then
+            warn "RTX 50-series detected. Blackwell GPU requires PyTorch nightly + CUDA 12.8+."
+            warn "If torch install fails, run: setup/fix_rtx50.sh"
+            TORCH_INDEX="https://download.pytorch.org/whl/nightly/cu128"
+            TORCH_PKG="--pre torch torchvision torchaudio --index-url $TORCH_INDEX"
+        else
+            TORCH_INDEX="https://download.pytorch.org/whl/cu124"
+            TORCH_PKG="torch torchvision torchaudio --index-url $TORCH_INDEX"
+        fi
+    else
+        warn "nvidia-smi not found — will use CPU mode (slow)."
+        TORCH_PKG="torch torchvision torchaudio"
+    fi
 fi
 
 # ── 3. Create virtualenvs ────────────────────────────────────
 info "Creating Python virtual environments..."
 
+create_venv() {
+    local dir="$1"
+    if [ -x "$dir/bin/python" ]; then
+        info "$(basename "$dir") already exists — reusing."
+        return 0
+    fi
+    "$PYTHON_BIN" -m venv "$dir"
+}
+
 # IOPaint venv
-if [ ! -d "$BASE_DIR/venv_iopaint" ]; then
-    python3 -m venv "$BASE_DIR/venv_iopaint"
-fi
+create_venv "$BASE_DIR/venv_iopaint"
 
 # App (Flask) venv
-if [ ! -d "$BASE_DIR/venv_app" ]; then
-    python3 -m venv "$BASE_DIR/venv_app"
-fi
+create_venv "$BASE_DIR/venv_app"
 
 # ── 4. Install IOPaint ───────────────────────────────────────
-info "Installing IOPaint + PyTorch into venv_iopaint..."
+info "Installing IOPaint + PyTorch into venv_iopaint (large download, be patient)..."
+# shellcheck disable=SC1091
 source "$BASE_DIR/venv_iopaint/bin/activate"
 
 pip install --upgrade pip wheel -q
 
 # Install PyTorch first (large, version-sensitive)
 eval "pip install $TORCH_PKG -q" || {
-    warn "PyTorch CUDA install failed — falling back to CPU build."
-    pip install torch torchvision torchaudio -q
+    warn "GPU PyTorch install failed — falling back to default/CPU build."
+    pip install torch torchvision -q || pip install torch -q
 }
 
 pip install iopaint -q
-pip install diffusers transformers accelerate safetensors -q
-pip install opencv-python-headless Pillow -q
 
 success "IOPaint installed: $(iopaint --version 2>/dev/null || echo 'version unknown')"
+python -c "import torch, iopaint; print(f'  torch={torch.__version__}  mps={getattr(torch.backends, \"mps\", None) is not None and torch.backends.mps.is_available()}  cuda={torch.cuda.is_available()}')" | tee -a "$LOG"
 deactivate
 
 # ── 5. Install Flask app deps ────────────────────────────────
 info "Installing Flask app dependencies..."
+# shellcheck disable=SC1091
 source "$BASE_DIR/venv_app/bin/activate"
 pip install --upgrade pip -q
 pip install -r "$BASE_DIR/app/requirements.txt" -q
 success "Flask app deps installed."
 deactivate
 
-# ── 6. Install ComfyUI ───────────────────────────────────────
-info "Installing ComfyUI..."
-bash "$BASE_DIR/setup/install_comfyui.sh"
+# ── 6. Install ComfyUI (optional) ────────────────────────────
+if [ "${SKIP_COMFYUI:-0}" = "1" ]; then
+    warn "Skipping ComfyUI install (SKIP_COMFYUI=1)."
+else
+    info "Installing ComfyUI (optional SD backend)..."
+    if bash "$BASE_DIR/setup/install_comfyui.sh"; then
+        success "ComfyUI ready."
+    else
+        warn "ComfyUI install failed — continuing without it (IOPaint works standalone)."
+    fi
+fi
 
 # ── 7. Download models ───────────────────────────────────────
-info "Downloading AI models..."
-bash "$BASE_DIR/setup/download_models.sh"
+info "Preparing models folder..."
+if bash "$BASE_DIR/setup/download_models.sh"; then
+    success "Model setup finished."
+else
+    warn "Model setup incomplete — IOPaint will download its models on first run."
+fi
 
 # ── 8. Make scripts executable ──────────────────────────────
-chmod +x "$BASE_DIR/run.sh" "$BASE_DIR/stop.sh"
+chmod +x "$BASE_DIR/install.sh" "$BASE_DIR/run.sh" "$BASE_DIR/stop.sh"
 chmod +x "$BASE_DIR/setup/"*.sh
 
 echo ""
@@ -118,7 +191,7 @@ echo "================================================================"
 echo ""
 echo "  Next steps:"
 echo "   1. Run:  ./run.sh"
-echo "   2. Open: http://localhost:5000"
+echo "   2. Open: http://localhost:5000  (run.sh picks a free port if 5000 is busy)"
 echo ""
 echo "  First-time model download may take a few minutes."
 echo "================================================================"

@@ -21,12 +21,26 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 log = logging.getLogger(__name__)
 
 # ── Default font search paths ─────────────────────────────────
+# Linux (fontconfig dirs) + macOS system/user font dirs.
 FONT_DIRS = [
     Path("/usr/share/fonts"),
     Path("/usr/local/share/fonts"),
+    Path("/System/Library/Fonts"),
+    Path("/System/Library/Fonts/Supplemental"),
+    Path("/Library/Fonts"),
+    Path(os.path.expanduser("~/Library/Fonts")),
     Path(os.path.expanduser("~/.fonts")),
     Path(os.path.expanduser("~/.local/share/fonts")),
 ]
+
+# Font file extensions Pillow's FreeType loader understands.
+FONT_PATTERNS = ("*.ttf", "*.otf", "*.ttc")
+
+
+def _iter_font_files(directory: Path):
+    """Yield font files under *directory* (ttf / otf / ttc)."""
+    for pattern in FONT_PATTERNS:
+        yield from directory.rglob(pattern)
 
 
 class TextOverlay:
@@ -214,12 +228,16 @@ class TextOverlay:
             except Exception:
                 pass
 
-        # Fallback to common fonts
+        # Fallback to common fonts (Linux + macOS)
         fallbacks = [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
             "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+            "/Library/Fonts/Arial.ttf",
         ]
         for fb in fallbacks:
             if Path(fb).exists():
@@ -252,7 +270,7 @@ class TextOverlay:
             # Manual scan fallback
             for d in FONT_DIRS:
                 if d.exists():
-                    for p in d.rglob("*.[ot]tf"):
+                    for p in _iter_font_files(d):
                         font_map[p.stem] = p
 
         self._font_map = font_map
@@ -293,7 +311,7 @@ class TextOverlay:
             for d in FONT_DIRS:
                 if not d.exists():
                     continue
-                for p in d.rglob("*.[ot]tf"):
+                for p in _iter_font_files(d):
                     nl = p.stem.lower()
                     w = 200 if any(x in nl for x in ("bold", "black", "heavy")) else 80
                     s = 100 if ("italic" in nl or "oblique" in nl) else 0

@@ -11,7 +11,8 @@ Two ways to use it:
    scans a folder, auto-detects every text region, and replaces it.
 
 Built and tested on **Linux + NVIDIA RTX 5050** (Blackwell, CUDA 12.8+).
-Runs on CPU too, just slower.
+Also runs on **macOS** (Apple Silicon MPS or CPU — `./install.sh` and `./run.sh`
+detect the platform automatically) and on CPU-only Linux, just slower.
 
 ---
 
@@ -90,6 +91,30 @@ python app/fix_one.py tre.png "tree" \
 > below explain what it puts where, so you can fix things by hand if a download
 > fails.
 
+### macOS install (Apple Silicon / Intel)
+
+```bash
+./install.sh        # auto-detects macOS: uses Homebrew (no sudo/apt), installs tesseract, uses your existing Python
+./run.sh            # starts IOPaint + Flask UI; picks a free port if 5000 is taken by AirPlay
+```
+
+- On macOS, `install.sh` uses **Homebrew** instead of `apt` and **never installs a new Python** —
+  it picks an existing `python3.12` / `python3.11` / `python3.13` / `python3.10` from PATH
+  (override with `PYTHON_BIN=/path/to/python3.x ./install.sh`). Python 3.12 is preferred.
+- PyTorch runs on **Apple Silicon GPU (MPS)** or CPU — no CUDA needed. IOPaint's erase models
+  (LaMa/MAT/ZITS) always run on CPU on Apple Silicon; MPS is only used for SD diffusion models.
+  Force a device with `IOPAINT_DEVICE=cpu ./run.sh`.
+- On macOS `run.sh` defaults to **LaMa** (fast, ~200 MB) instead of MAT (very slow on CPU).
+  `IOPAINT_MODEL=mat ./run.sh` still works if you want MAT.
+- macOS often has **port 5000 occupied by AirPlay Receiver**; `run.sh` detects this and
+  picks the next free port (e.g. 5001/5050), then opens it in your browser.
+- `tesseract` (OCR for the word-replace tool) is installed via Homebrew when available
+  (skip with `INSTALL_TESSERACT=0 ./install.sh`).
+- ComfyUI is optional: if cloning/installing it fails, the installer continues and
+  IOPaint works standalone. Skip it explicitly with `SKIP_COMFYUI=1 ./install.sh`.
+- The 4 GB SD 1.5 inpainting checkpoint is **not** downloaded by default. Opt in with
+  `DOWNLOAD_SD_MODEL=1 bash setup/download_models.sh` (or `DOWNLOAD_SD_MODEL=1 ./install.sh`).
+
 ### Quick install (any OS, manual)
 
 ```bash
@@ -150,8 +175,8 @@ later run `./setup/fix_rtx50.sh`.
 
 | Model | Size | Where it must live | How it gets there | Needed for |
 | ----- | ---- | ------------------ | ----------------- | ---------- |
-| **MAT** | ~700 MB | `models/iopaint_cache/` | auto-downloaded by IOPaint on first run | **Default.** Sharper reconstruction on textured / busy backgrounds |
-| **LaMa** | ~200 MB | `models/iopaint_cache/` | auto-downloaded on first use | Faster, but blurrier on detailed textures |
+| **MAT** | ~700 MB | `models/iopaint_cache/` | auto-downloaded by IOPaint on first run | **Default on Linux.** Sharper reconstruction on textured / busy backgrounds |
+| **LaMa** | ~200 MB | `models/iopaint_cache/torch/hub/checkpoints/big-lama.pt` | pre-downloaded by `install.sh` (GitHub → mirror fallback) | **Default on macOS.** Fast, great for text removal |
 | **ZITS** | ~400 MB | `models/iopaint_cache/` | auto-downloaded on first use | Thin strokes, fine detail |
 | **SD 1.5 inpainting** | ~4 GB | `models/checkpoints/sd-v1-5-inpainting.ckpt` | `./setup/download_models.sh` | Optional — full background *regeneration* via ComfyUI / SD engine |
 
@@ -179,17 +204,25 @@ heuristics for font/size/color and skips OCR of the original text.
 ## 2. Run
 
 ```bash
-./run.sh           # starts IOPaint (:8080), ComfyUI (:8188), Flask UI (:5000)
+./run.sh           # starts IOPaint (:8080), ComfyUI (:8188, if installed), Flask UI (:5000)
 ```
 
-Then open **http://localhost:5000**.
+Then open **http://localhost:5000**. If port 5000 is busy (common on macOS —
+AirPlay Receiver), `run.sh` prints the port it actually chose (e.g. `http://localhost:5001`).
 
 Pick the IOPaint model at launch:
 
 ```bash
-IOPAINT_MODEL=mat  ./run.sh   # default — sharper on textured backgrounds
-IOPAINT_MODEL=lama ./run.sh   # faster, but blurrier on detail
+IOPAINT_MODEL=lama ./run.sh   # default on macOS — fast, good for text removal
+IOPAINT_MODEL=mat  ./run.sh   # default on Linux — sharper on textured backgrounds
 IOPAINT_MODEL=zits ./run.sh   # thin strokes / fine details
+
+# macOS / device override
+IOPAINT_DEVICE=cpu ./run.sh   # force CPU (default: cuda > mps > cpu)
+PORT=5000 ./run.sh            # force a specific UI port
+
+# If GitHub is unreachable, point LaMa at a local file or mirror:
+LAMA_MODEL_URL=/path/to/big-lama.pt ./run.sh
 ```
 
 Stop everything: `./stop.sh`
@@ -203,7 +236,7 @@ discovers single-file checkpoints under
 
 ```bash
 # 1. Get the checkpoint (≈4 GB) — downloads to models/checkpoints/
-./setup/download_models.sh
+DOWNLOAD_SD_MODEL=1 ./setup/download_models.sh
 
 # 2. Make IOPaint see it as a single-file SD model
 mkdir -p models/iopaint_cache/stable_diffusion
