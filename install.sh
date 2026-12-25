@@ -88,9 +88,11 @@ PYTHON_VER="$("$PYTHON_BIN" --version | awk '{print $2}')"
 info "Python: $PYTHON_VER ($PYTHON_BIN)"
 
 # ── 2. GPU / PyTorch build selection ─────────────────────────
+# NOTE: torch >= 2.10 removed torch.jit.load, which IOPaint 1.6 needs to load
+# its LaMa/ZITS/MAT models — so pin a known-good torch on CPU/MPS builds.
 if [ "$OS_NAME" = "Darwin" ]; then
-    info "macOS detected — no CUDA; PyTorch will use Apple Silicon MPS / CPU."
-    TORCH_PKG="torch torchvision"
+    info "macOS detected — no CUDA; using PyTorch 2.6.0 (MPS/CPU)."
+    TORCH_PKG="torch==2.6.0 torchvision==0.21.0"
 else
     info "Checking CUDA..."
     if command -v nvidia-smi >/dev/null 2>&1; then
@@ -98,19 +100,19 @@ else
         GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)
         success "GPU: $GPU_NAME | CUDA: $CUDA_VER"
 
-        # RTX 50xx (Blackwell) requires CUDA ≥ 12.8 + PyTorch nightly
+        # RTX 50xx (Blackwell) requires CUDA ≥ 12.8
         if echo "$GPU_NAME" | grep -qiE "RTX 50"; then
-            warn "RTX 50-series detected. Blackwell GPU requires PyTorch nightly + CUDA 12.8+."
+            warn "RTX 50-series detected. Blackwell GPU requires CUDA 12.8+."
             warn "If torch install fails, run: setup/fix_rtx50.sh"
-            TORCH_INDEX="https://download.pytorch.org/whl/nightly/cu128"
-            TORCH_PKG="--pre torch torchvision torchaudio --index-url $TORCH_INDEX"
+            TORCH_INDEX="https://download.pytorch.org/whl/cu128"
+            TORCH_PKG="torch==2.7.0 torchvision==0.22.0 torchaudio==2.7.0 --index-url $TORCH_INDEX"
         else
             TORCH_INDEX="https://download.pytorch.org/whl/cu124"
-            TORCH_PKG="torch torchvision torchaudio --index-url $TORCH_INDEX"
+            TORCH_PKG="torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 --index-url $TORCH_INDEX"
         fi
     else
         warn "nvidia-smi not found — will use CPU mode (slow)."
-        TORCH_PKG="torch torchvision torchaudio"
+        TORCH_PKG="torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0"
     fi
 fi
 
@@ -141,14 +143,18 @@ pip install --upgrade pip wheel -q
 
 # Install PyTorch first (large, version-sensitive)
 eval "pip install $TORCH_PKG -q" || {
-    warn "GPU PyTorch install failed — falling back to default/CPU build."
-    pip install torch torchvision -q || pip install torch -q
+    warn "Pinned PyTorch install failed — falling back to default build."
+    if [ "$OS_NAME" = "Darwin" ]; then
+        pip install torch torchvision -q || pip install torch -q
+    else
+        pip install torch torchvision torchaudio -q || pip install torch -q
+    fi
 }
 
 pip install iopaint -q
 
 success "IOPaint installed: $(iopaint --version 2>/dev/null || echo 'version unknown')"
-python -c "import torch, iopaint; print(f'  torch={torch.__version__}  mps={getattr(torch.backends, \"mps\", None) is not None and torch.backends.mps.is_available()}  cuda={torch.cuda.is_available()}')" | tee -a "$LOG"
+python -c "import torch, iopaint; print(f'  torch={torch.__version__}  jit.load={hasattr(torch.jit, \"load\")}  mps={getattr(torch.backends, \"mps\", None) is not None and torch.backends.mps.is_available()}  cuda={torch.cuda.is_available()}')" | tee -a "$LOG"
 deactivate
 
 # ── 5. Install Flask app deps ────────────────────────────────

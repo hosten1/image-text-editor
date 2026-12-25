@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import requests
+from i18n import tr
 from PIL import Image
 
 log = logging.getLogger(__name__)
@@ -144,13 +145,19 @@ class IOPaintClient:
                 if attempt == 0:
                     time.sleep(3)
             except requests.exceptions.ConnectionError:
-                raise RuntimeError(
-                    "IOPaint server is not running. "
-                    "Start it with ./run.sh or: source venv_iopaint/bin/activate && "
-                    f"iopaint start --model={model} --port=8080"
-                )
+                raise RuntimeError(tr(
+                    "IOPaint 服务未运行。请先执行 ./run.sh 启动，或手动运行："
+                    "source venv_iopaint/bin/activate && "
+                    f"iopaint start --model={model} --port=8080",
+                    "IOPaint server is not running. Start it with ./run.sh or run: "
+                    "source venv_iopaint/bin/activate && "
+                    f"iopaint start --model={model} --port=8080",
+                ))
 
-        raise RuntimeError("IOPaint inpainting failed after 2 attempts. Check temp/iopaint.log.")
+        raise RuntimeError(tr(
+            "IOPaint 背景修复失败（已重试 2 次），请查看 temp/iopaint.log。",
+            "IOPaint inpainting failed after 2 attempts. Check temp/iopaint.log.",
+        ))
 
     # ── Helpers ──────────────────────────────────────────────
     @staticmethod

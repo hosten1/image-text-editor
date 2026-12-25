@@ -27,6 +27,7 @@ from font_sampler import FontSampler
 from auto_detector import AutoTextDetector
 from blender import NaturalBlender
 from batch_processor import BatchProcessor, DESKTOP
+from i18n import tr, current_lang
 
 # ── Config ────────────────────────────────────────────────────
 BASE_DIR    = Path(os.environ.get("BASE_DIR", Path(__file__).parent.parent))
@@ -63,7 +64,52 @@ batch_proc= BatchProcessor(
 )
 
 
+# ── Localized error messages ──────────────────────────────────
+# key: (中文, English)
+_ERRORS = {
+    "no_image_field":       ("缺少图片字段", "Missing image field"),
+    "unsupported_file":     ("不支持的文件类型", "Unsupported file type"),
+    "not_found":            ("未找到", "Not found"),
+    "missing_session_mask": ("缺少 session_id 或 mask_data_url", "Missing session_id or mask_data_url"),
+    "missing_source":       ("未找到源图片", "Source image not found"),
+    "invalid_mask":         ("遮罩数据无效：{e}", "Invalid mask data: {e}"),
+    "inpaint_failed":       ("背景修复失败：{e}", "Inpainting failed: {e}"),
+    "missing_session":      ("缺少 session_id", "Missing session_id"),
+    "text_overlay_failed":  ("文字叠加失败：{e}", "Text overlay failed: {e}"),
+    "no_saveable":          ("没有可保存的图片", "No image available to save"),
+    "missing_session_layer": ("缺少 session_id 或 text_layer_data_url", "Missing session_id or text_layer_data_url"),
+    "no_base_image":        ("没有底图——请先上传图片", "No base image — upload an image first"),
+    "invalid_text_layer":   ("文字图层数据无效：{e}", "Invalid text layer data: {e}"),
+    "upload_first":         ("请先上传图片", "Upload an image first"),
+    "invalid_mask_short":   ("遮罩无效：{e}", "Invalid mask: {e}"),
+    "comfyui_failed":       ("ComfyUI 背景修复失败：{e}", "ComfyUI inpainting failed: {e}"),
+    "sampling_failed":      ("文字采样失败：{e}", "Text sampling failed: {e}"),
+    "detect_failed":        ("文字识别失败：{e}", "Text detection failed: {e}"),
+    "missing_replacements": ("缺少 replacements 列表", "Missing replacements list"),
+    "batch_missing_input":  ("需要提供 replacement_text 或 replacement_map", "replacement_text or replacement_map is required"),
+    "folder_missing_path":  ("文件夹不存在：{folder}", "Folder not found: {folder}"),
+    "batch_failed":         ("批量处理失败：{e}", "Batch processing failed: {e}"),
+    "log_read_failed":      ("无法读取日志：{e}", "Could not read log: {e}"),
+    "folder_missing":       ("文件夹不存在", "Folder not found"),
+    "no_image_file":        ("没有图片文件", "No image file"),
+    "invalid_pairs_json":   ("pairs JSON 格式无效：{e}", "Invalid pairs JSON: {e}"),
+    "no_pairs":             ("未提供查找/替换内容", "No find/replace pairs provided"),
+    "image_read_failed":    ("无法读取图片：{e}", "Could not read image: {e}"),
+    "replace_failed":       ("替换失败：{e}", "Replace failed: {e}"),
+    "unknown_result":       ("未知结果", "Unknown result"),
+}
+
+
 # ── Helpers ───────────────────────────────────────────────────
+def _err(key: str, status: int = 400, **kw):
+    """Localized JSON error response: {"error": "..."} with HTTP status."""
+    zh, en = _ERRORS[key]
+    msg = tr(zh, en)
+    if kw:
+        msg = msg.format(**kw)
+    return jsonify({"error": msg}), status
+
+
 def _ext_ok(filename: str) -> bool:
     return Path(filename).suffix.lower() in ALLOWED_EXT
 
@@ -99,11 +145,11 @@ def health():
 def upload():
     """Upload source image. Returns session_id + image URL."""
     if "image" not in request.files:
-        return jsonify({"error": "No image field"}), 400
+        return _err("no_image_field", 400)
 
     f = request.files["image"]
     if not f.filename or not _ext_ok(f.filename):
-        return jsonify({"error": "Unsupported file type"}), 400
+        return _err("unsupported_file", 400)
 
     session_id = str(uuid.uuid4())
     dest = _session_path(session_id) / "source.png"
@@ -128,7 +174,7 @@ def serve_session_file(session_id: str, filename: str):
     safe = secure_filename(filename)
     p = _session_path(session_id) / safe
     if not p.exists():
-        return jsonify({"error": "Not found"}), 404
+        return _err("not_found", 404)
     return send_file(p)
 
 
@@ -151,7 +197,7 @@ def inpaint():
     source_type   = data.get("step", "source")
 
     if not session_id or not mask_data_url:
-        return jsonify({"error": "session_id and mask_data_url required"}), 400
+        return _err("missing_session_mask", 400)
 
     sess = _session_path(session_id)
 
@@ -162,7 +208,7 @@ def inpaint():
         source_path = sess / "source.png"
 
     if not source_path.exists():
-        return jsonify({"error": "Source image not found"}), 404
+        return _err("missing_source", 404)
 
     # Save the mask from data URL
     import base64, re
@@ -176,7 +222,7 @@ def inpaint():
         mask_path = sess / "mask.png"
         mask_img.save(mask_path)
     except Exception as e:
-        return jsonify({"error": f"Bad mask data: {e}"}), 400
+        return _err("invalid_mask", 400, e=e)
 
     # ── Sample original text BEFORE inpainting (so it's still visible) ──
     sample_info = None
@@ -203,7 +249,7 @@ def inpaint():
         )
     except Exception as e:
         log.error("IOPaint error: %s", e)
-        return jsonify({"error": f"Inpainting failed: {e}"}), 500
+        return _err("inpaint_failed", 500, e=e)
 
     return jsonify({
         "image_url":   f"/api/session/{session_id}/inpainted.png",
@@ -235,7 +281,7 @@ def add_text():
     data = request.get_json(force=True)
     session_id = data.get("session_id")
     if not session_id:
-        return jsonify({"error": "session_id required"}), 400
+        return _err("missing_session", 400)
 
     sess = _session_path(session_id)
     source_name = data.get("source", "inpainted")
@@ -248,7 +294,7 @@ def add_text():
         src = sess / "source.png"
 
     if not src.exists():
-        return jsonify({"error": "Source image not found"}), 404
+        return _err("missing_source", 404)
 
     # Optional fit_bbox: [x0, y0, x1, y1] — when given, auto-scale to fill
     fit_bbox = data.get("fit_bbox")
@@ -278,7 +324,7 @@ def add_text():
         )
     except Exception as e:
         log.error("Text overlay error: %s", e)
-        return jsonify({"error": f"Text overlay failed: {e}"}), 500
+        return _err("text_overlay_failed", 500, e=e)
 
     return jsonify({"image_url": f"/api/session/{session_id}/with_text.png"})
 
@@ -289,7 +335,7 @@ def undo_text():
     data = request.get_json(force=True)
     session_id = data.get("session_id")
     if not session_id:
-        return jsonify({"error": "session_id required"}), 400
+        return _err("missing_session", 400)
 
     sess = _session_path(session_id)
     # Check what base to revert to
@@ -310,7 +356,7 @@ def save():
     data = request.get_json(force=True)
     session_id = data.get("session_id")
     if not session_id:
-        return jsonify({"error": "session_id required"}), 400
+        return _err("missing_session", 400)
 
     sess = _session_path(session_id)
 
@@ -321,7 +367,7 @@ def save():
             final = p
             break
     else:
-        return jsonify({"error": "No image to save"}), 404
+        return _err("no_saveable", 404)
 
     # Determine output filename
     custom = data.get("filename", "").strip()
@@ -362,7 +408,7 @@ def compose_text():
     text_layer_url = data.get("text_layer_data_url", "")
 
     if not session_id or not text_layer_url:
-        return jsonify({"error": "session_id and text_layer_data_url required"}), 400
+        return _err("missing_session_layer", 400)
 
     sess = _session_path(session_id)
 
@@ -373,7 +419,7 @@ def compose_text():
         base_path = sess / "source.png"
 
     if not base_path.exists():
-        return jsonify({"error": "No base image — upload an image first"}), 404
+        return _err("no_base_image", 404)
 
     # Decode the data-URL text layer
     import base64, re, io
@@ -383,7 +429,7 @@ def compose_text():
         layer_bytes = base64.b64decode(b64)
         text_layer = Image.open(io.BytesIO(layer_bytes)).convert("RGBA")
     except Exception as e:
-        return jsonify({"error": f"Bad text_layer_data_url: {e}"}), 400
+        return _err("invalid_text_layer", 400, e=e)
 
     # Composite
     base = Image.open(base_path).convert("RGBA")
@@ -404,7 +450,7 @@ def download(filename: str):
     safe = secure_filename(filename)
     p = OUTPUT_DIR / safe
     if not p.exists():
-        return jsonify({"error": "Not found"}), 404
+        return _err("not_found", 404)
     return send_file(p, as_attachment=True, download_name=safe)
 
 
@@ -420,14 +466,14 @@ def comfyui_inpaint():
     prompt        = data.get("prompt", "")
 
     if not session_id:
-        return jsonify({"error": "session_id required"}), 400
+        return _err("missing_session", 400)
 
     sess = _session_path(session_id)
     source_path = sess / "source.png"
     mask_path   = sess / "mask.png"
 
     if not source_path.exists():
-        return jsonify({"error": "Upload an image first"}), 404
+        return _err("upload_first", 404)
 
     # Save mask
     import base64, re, io
@@ -439,7 +485,7 @@ def comfyui_inpaint():
         mask_path.parent.mkdir(parents=True, exist_ok=True)
         mask_img.save(mask_path)
     except Exception as e:
-        return jsonify({"error": f"Bad mask: {e}"}), 400
+        return _err("invalid_mask_short", 400, e=e)
 
     # Sample text first
     sample_info = None
@@ -463,7 +509,7 @@ def comfyui_inpaint():
         )
     except Exception as e:
         log.error("ComfyUI error: %s", e)
-        return jsonify({"error": f"ComfyUI inpainting failed: {e}"}), 500
+        return _err("comfyui_failed", 500, e=e)
 
     return jsonify({
         "image_url":   f"/api/session/{session_id}/inpainted.png",
@@ -491,12 +537,12 @@ def sample_text():
     mask_data_url = data.get("mask_data_url", "")
 
     if not session_id:
-        return jsonify({"error": "session_id required"}), 400
+        return _err("missing_session", 400)
 
     sess = _session_path(session_id)
     source_path = sess / "source.png"
     if not source_path.exists():
-        return jsonify({"error": "Source image not found"}), 404
+        return _err("missing_source", 404)
 
     # Save mask
     import base64, re, io
@@ -507,7 +553,7 @@ def sample_text():
         mask_path = sess / "mask.png"
         mask_img.save(mask_path)
     except Exception as e:
-        return jsonify({"error": f"Bad mask: {e}"}), 400
+        return _err("invalid_mask_short", 400, e=e)
 
     try:
         info = sampler.sample(
@@ -517,7 +563,7 @@ def sample_text():
         )
     except Exception as e:
         log.error("Sampling failed: %s", e)
-        return jsonify({"error": f"Sampling failed: {e}"}), 500
+        return _err("sampling_failed", 500, e=e)
 
     return jsonify({
         "sample_url":  f"/api/session/{session_id}/text_sample.png",
@@ -563,12 +609,12 @@ def auto_detect():
     use_groq   = bool(data.get("use_groq", True))
 
     if not session_id:
-        return jsonify({"error": "session_id required"}), 400
+        return _err("missing_session", 400)
 
     sess = _session_path(session_id)
     src  = sess / "source.png"
     if not src.exists():
-        return jsonify({"error": "Upload an image first"}), 404
+        return _err("upload_first", 404)
 
     mask_out = sess / "auto_mask.png"
     try:
@@ -579,7 +625,7 @@ def auto_detect():
         )
     except Exception as e:
         log.error("Auto-detect error: %s", e)
-        return jsonify({"error": f"Detection failed: {e}"}), 500
+        return _err("detect_failed", 500, e=e)
 
     return jsonify({
         "boxes":         result["boxes"],
@@ -624,16 +670,16 @@ def auto_replace():
     color_ov         = data.get("color_override")
 
     if not session_id:
-        return jsonify({"error": "session_id required"}), 400
+        return _err("missing_session", 400)
     if not replacements:
-        return jsonify({"error": "replacements list required"}), 400
+        return _err("missing_replacements", 400)
 
     sess      = _session_path(session_id)
     src       = sess / "source.png"
     mask_path = sess / "auto_mask.png"
 
     if not src.exists():
-        return jsonify({"error": "Source image not found"}), 404
+        return _err("missing_source", 404)
 
     from PIL import Image as _PIL_Image
     import numpy as _np
@@ -781,11 +827,11 @@ def batch_process():
     color_ov          = data.get("color_override")
 
     if not replacement_text and not replacement_map:
-        return jsonify({"error": "replacement_text or replacement_map required"}), 400
+        return _err("batch_missing_input", 400)
 
     folder = Path(folder_str).expanduser()
     if not folder.exists():
-        return jsonify({"error": f"Folder not found: {folder}"}), 400
+        return _err("folder_missing_path", 400, folder=folder)
 
     # Build replacement map
     if replacement_text and not replacement_map:
@@ -806,7 +852,7 @@ def batch_process():
         )
     except Exception as e:
         log.error("Batch process error: %s", e)
-        return jsonify({"error": f"Batch failed: {e}"}), 500
+        return _err("batch_failed", 500, e=e)
 
     return jsonify(summary)
 
@@ -823,7 +869,7 @@ def batch_log():
             data = [data]
         return jsonify({"runs": data, "log_path": str(log_path)})
     except Exception as e:
-        return jsonify({"error": f"Could not read log: {e}"}), 500
+        return _err("log_read_failed", 500, e=e)
 
 
 @app.get("/api/batch/scan")
@@ -835,7 +881,7 @@ def batch_scan():
     folder_str = request.args.get("folder", str(DESKTOP))
     folder     = Path(folder_str).expanduser()
     if not folder.exists():
-        return jsonify({"error": "Folder not found"}), 400
+        return _err("folder_missing", 400)
 
     from batch_processor import ALLOWED_EXT
     images = []
@@ -882,11 +928,11 @@ def replace_word_endpoint():
     from word_replace import WordReplacer
 
     if "image" not in request.files:
-        return jsonify({"error": "No image file"}), 400
+        return _err("no_image_file", 400)
 
     f = request.files["image"]
     if not f.filename or not _ext_ok(f.filename):
-        return jsonify({"error": "Unsupported file type"}), 400
+        return _err("unsupported_file", 400)
 
     pairs_raw     = request.form.get("pairs", "[]")
     model         = request.form.get("model", "mat")
@@ -897,10 +943,10 @@ def replace_word_endpoint():
         pairs_list   = json.loads(pairs_raw)
         replacements = {p["find"]: p.get("replace", "") for p in pairs_list if p.get("find")}
     except Exception as e:
-        return jsonify({"error": f"Invalid pairs JSON: {e}"}), 400
+        return _err("invalid_pairs_json", 400, e=e)
 
     if not replacements:
-        return jsonify({"error": "No find/replace pairs provided"}), 400
+        return _err("no_pairs", 400)
 
     # Save uploaded image to a fresh session
     session_id = str(uuid.uuid4())
@@ -912,7 +958,7 @@ def replace_word_endpoint():
         src = sess / "source.png"
         img.save(src)
     except Exception as e:
-        return jsonify({"error": f"Could not read image: {e}"}), 400
+        return _err("image_read_failed", 400, e=e)
 
     out_path = sess / "word_replaced.png"
 
@@ -929,7 +975,7 @@ def replace_word_endpoint():
         )
     except Exception as e:
         log.error("replace-word error: %s", e)
-        return jsonify({"error": f"Replace failed: {e}"}), 500
+        return _err("replace_failed", 500, e=e)
 
     status = result.get("status")
     if status == "success":
@@ -948,7 +994,7 @@ def replace_word_endpoint():
             "detected":  result.get("detected", []),
         }), 422
     else:
-        return jsonify({"error": "Unknown result", "detail": result}), 500
+        return jsonify({"error": tr("未知结果", "Unknown result"), "detail": result}), 500
 
 
 # ── Main ──────────────────────────────────────────────────────

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import List, Dict
 
 import requests
+from i18n import tr
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ class GeminiOCR:
         Raises RuntimeError on API/parse failure so callers can fall back.
         """
         if not self.api_key:
-            raise RuntimeError("GEMINI_API_KEY not set (.env)")
+            raise RuntimeError(tr("未设置 GEMINI_API_KEY（.env）", "GEMINI_API_KEY not set (.env)"))
 
         from PIL import Image
         with Image.open(image_path) as im:
@@ -79,13 +80,16 @@ class GeminiOCR:
             url, params={"key": self.api_key}, json=payload, timeout=120
         )
         if r.status_code != 200:
-            raise RuntimeError(f"Gemini HTTP {r.status_code}: {r.text[:300]}")
+            raise RuntimeError(tr(
+                f"Gemini 接口返回 HTTP {r.status_code}：{r.text[:300]}",
+                f"Gemini HTTP {r.status_code}: {r.text[:300]}",
+            ))
 
         try:
             text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
             data = json.loads(text)
         except Exception as e:
-            raise RuntimeError(f"Gemini parse error: {e}")
+            raise RuntimeError(tr(f"Gemini 返回结果解析失败：{e}", f"Gemini parse error: {e}"))
 
         # Gemini sometimes wraps the array in a key
         if isinstance(data, dict):

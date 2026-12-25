@@ -194,6 +194,10 @@ if [ "$IOPAINT_READY" -eq 1 ]; then
     success "IOPaint is ready (device: $DEVICE)."
 else
     warn "IOPaint is not responding yet. Check logs: tail -n 50 temp/iopaint.log"
+    if ! kill -0 "$IOPAINT_PID" 2>/dev/null; then
+        warn "IOPaint exited during startup — last log lines:"
+        tail -n 12 "$BASE_DIR/temp/iopaint.log" 2>/dev/null || true
+    fi
 fi
 
 # ── Start Flask app ───────────────────────────────────────────

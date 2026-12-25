@@ -48,6 +48,27 @@ body {
 .subtitle { font-size: .8rem; color: var(--text-dim); margin-left: 10px; }
 .header-right { display: flex; align-items: center; gap: 12px; }
 
+/* Language switch */
+.lang-switch {
+  display: inline-flex;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.lang-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: .76rem;
+  padding: 5px 10px;
+  cursor: pointer;
+  transition: background var(--trans), color var(--trans);
+}
+.lang-btn:hover  { background: var(--border); color: var(--text); }
+.lang-btn.active { background: var(--accent); color: #fff; }
+
 /* Status bar */
 .status-bar {
   display: flex; align-items: center; gap: 6px;

@@ -12,6 +12,7 @@ drift. It is weak on stylised/artistic text — that's where Gemini takes over.
 import logging
 import shutil
 import subprocess
+from i18n import tr
 from pathlib import Path
 from typing import Dict, List
 
@@ -62,14 +63,14 @@ class TesseractOCR:
 
     def detect_words(self, image_path: Path) -> List[Dict]:
         if not self.bin:
-            raise RuntimeError("tesseract binary not found on PATH")
+            raise RuntimeError(tr("未在 PATH 中找到 tesseract 可执行文件", "tesseract binary not found on PATH"))
         try:
             out = subprocess.check_output(
                 [self.bin, str(image_path), "stdout", "--psm", str(self.psm), "tsv"],
                 stderr=subprocess.DEVNULL, timeout=60,
             ).decode("utf-8", "ignore")
         except Exception as e:
-            raise RuntimeError(f"tesseract failed: {e}")
+            raise RuntimeError(tr(f"tesseract 执行失败：{e}", f"tesseract failed: {e}"))
 
         lines = out.splitlines()
         if len(lines) < 2:

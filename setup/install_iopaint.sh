@@ -10,7 +10,7 @@ info()    { echo -e "\033[1;34m[IOPaint]\033[0m $*"; }
 success() { echo -e "\033[1;32m[IOPaint]\033[0m $*"; }
 warn()    { echo -e "\033[1;33m[IOPaint]\033[0m $*";  }
 
-# On macOS arm64 IOPaint's pinned Pillow==9.5.0 needs Python <= 3.11.
+# Use an existing Python 3.12 / 3.11 / 3.13 / 3.10 from PATH (never installs one).
 find_python() {
     local cand
     for cand in ${PYTHON_BIN:-} python3.12 python3.11 python3.13 python3.10 python3; do
@@ -37,9 +37,10 @@ source "$BASE_DIR/venv_iopaint/bin/activate"
 pip install --upgrade pip wheel -q
 
 # Torch install (version depends on GPU / OS)
+# NOTE: torch >= 2.10 removed torch.jit.load, which IOPaint needs for its erase models.
 if [ "$OS_NAME" = "Darwin" ]; then
-    info "macOS: installing PyTorch (MPS/CPU)..."
-    pip install torch torchvision -q
+    info "macOS: installing PyTorch 2.6.0 (MPS/CPU)..."
+    pip install "torch==2.6.0" "torchvision==0.21.0" -q
 elif nvidia-smi &>/dev/null; then
     GPU=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)
     CUDA_VER=$(nvidia-smi | grep -oP "CUDA Version: \K[0-9.]+" | head -1)
@@ -47,19 +48,19 @@ elif nvidia-smi &>/dev/null; then
 
     if echo "$GPU" | grep -qiE "RTX 50"; then
         warn "RTX 50-series (Blackwell) detected."
-        warn "Installing PyTorch nightly with CUDA 12.8..."
-        pip install --pre torch torchvision torchaudio \
-            --index-url https://download.pytorch.org/whl/nightly/cu128 -q
+        warn "Installing PyTorch 2.7.0 with CUDA 12.8..."
+        pip install torch==2.7.0 torchvision==0.22.0 torchaudio==2.7.0 \
+            --index-url https://download.pytorch.org/whl/cu128 -q
     elif echo "$CUDA_VER" | grep -qE "^12\.[4-9]|^1[3-9]\."; then
-        pip install torch torchvision torchaudio \
+        pip install torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 \
             --index-url https://download.pytorch.org/whl/cu124 -q
     else
-        pip install torch torchvision torchaudio \
+        pip install torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 \
             --index-url https://download.pytorch.org/whl/cu118 -q
     fi
 else
-    warn "No GPU detected — installing CPU PyTorch."
-    pip install torch torchvision torchaudio -q
+    warn "No GPU detected — installing CPU PyTorch 2.6.0."
+    pip install torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 -q
 fi
 
 info "Installing IOPaint..."

@@ -13,7 +13,7 @@ log "=== No-sudo install starting ==="
 log "Base: $BASE_DIR"
 OS_NAME="$(uname -s)"
 
-# Prefer Python 3.11/3.12 (IOPaint's pinned Pillow 9.5 has wheels up to 3.11 on macOS)
+# Prefer an existing Python 3.12, then 3.11 / 3.13 / 3.10 (never installs one)
 PYTHON_BIN="${PYTHON_BIN:-$(command -v python3.12 || command -v python3.11 || command -v python3.13 || command -v python3.10 || command -v python3)}"
 log "Python: $($PYTHON_BIN --version) ($PYTHON_BIN)"
 
@@ -30,7 +30,7 @@ if [ "$OS_NAME" = "Darwin" ]; then
     log "=== Installing PyTorch (MPS/CPU) + IOPaint (large download) ==="
     source venv_iopaint/bin/activate
     pip install --upgrade pip wheel -q 2>&1 | tail -3 | tee -a install.log
-    pip install torch torchvision 2>&1 | tail -5 | tee -a install.log
+    pip install "torch==2.6.0" "torchvision==0.21.0" 2>&1 | tail -5 | tee -a install.log
     log "Installing IOPaint..."
     pip install iopaint 2>&1 | tail -5 | tee -a install.log
     log "Testing IOPaint import..."
@@ -82,7 +82,7 @@ if [ "${SKIP_COMFYUI:-}" != "1" ] && [ ! -d "ComfyUI" ]; then
     source ComfyUI/venv/bin/activate
     pip install --upgrade pip wheel -q 2>&1 | tail -2 | tee -a install.log
     if [ "$OS_NAME" = "Darwin" ]; then
-        pip install torch torchvision 2>&1 | tail -3 | tee -a install.log
+        pip install "torch==2.6.0" "torchvision==0.21.0" 2>&1 | tail -3 | tee -a install.log
     else
         pip install --pre torch torchvision torchaudio \
             --index-url https://download.pytorch.org/whl/nightly/cu128 \

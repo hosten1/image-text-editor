@@ -6,7 +6,7 @@ BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$BASE_DIR"
 
 UV="$HOME/.local/bin/uv"
-PY="$HOME/.local/bin/python3.11"
+PY="${PYTHON_BIN:-$(command -v python3.12 || command -v python3.11 || command -v python3.13 || command -v python3.10 || command -v python3)}"
 
 ts() { date +%H:%M:%S; }
 log() { echo "[$(ts)] $*" | tee -a install.log; }
@@ -22,7 +22,7 @@ log "python: $($PY --version)"
 # ── 1. Create venvs ──────────────────────────────────────────
 for venv in venv_iopaint venv_app; do
     if [ ! -d "$venv" ]; then
-        log "Creating $venv with Python 3.11..."
+        log "Creating $venv with $($PY --version)..."
         $UV venv "$venv" --python "$PY" 2>&1 | tail -3 | tee -a install.log
     fi
 done
@@ -32,7 +32,7 @@ OS_NAME="$(uname -s)"
 if [ "$OS_NAME" = "Darwin" ]; then
     log "=== Installing PyTorch (MPS/CPU) + IOPaint ==="
     VIRTUAL_ENV="$BASE_DIR/venv_iopaint" $UV pip install \
-        torch torchvision \
+        "torch==2.6.0" "torchvision==0.21.0" \
         2>&1 | tail -5 | tee -a install.log
 
     log "=== Installing IOPaint ==="

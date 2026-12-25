@@ -38,20 +38,20 @@ pip install --upgrade pip wheel -q
 
 # Detect GPU / RTX 50xx
 if [ "$OS_NAME" = "Darwin" ]; then
-    info "macOS: installing PyTorch (MPS/CPU)..."
-    pip install torch torchvision -q
+    info "macOS: installing PyTorch 2.6.0 (MPS/CPU)..."
+    pip install "torch==2.6.0" "torchvision==0.21.0" -q
 elif nvidia-smi &>/dev/null; then
     GPU=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)
     if echo "$GPU" | grep -qiE "RTX 50"; then
-        info "RTX 50-series: installing PyTorch nightly cu128..."
-        pip install --pre torch torchvision torchaudio \
-            --index-url https://download.pytorch.org/whl/nightly/cu128 -q
+        info "RTX 50-series: installing PyTorch 2.7.0 cu128..."
+        pip install torch==2.7.0 torchvision==0.22.0 torchaudio==2.7.0 \
+            --index-url https://download.pytorch.org/whl/cu128 -q
     else
-        pip install torch torchvision torchaudio \
+        pip install torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 \
             --index-url https://download.pytorch.org/whl/cu124 -q
     fi
 else
-    pip install torch torchvision torchaudio -q
+    pip install torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 -q
 fi
 
 pip install -r "$COMFYUI_DIR/requirements.txt" -q

@@ -106,7 +106,7 @@ function setDot(id, ok) {
 // ── Step navigation ──────────────────────────────────────────
 function goStep(n) {
   // Don't allow jumping ahead of current progress
-  if (n > 1 && !S.sessionId)      { toast('Upload an image first.', 'error'); return; }
+  if (n > 1 && !S.sessionId)      { toast(t('msg.upload_first'), 'error'); return; }
   if (n > 3 && !S.inpaintDone)    { /* allow skipping inpaint */ }
 
   // Hide all panels
@@ -145,16 +145,16 @@ function setupDropZone() {
 
 async function handleFileSelect(file) {
   if (!file) return;
-  if (!file.type.startsWith('image/')) { toast('Please select an image file.', 'error'); return; }
+  if (!file.type.startsWith('image/')) { toast(t('msg.choose_image'), 'error'); return; }
 
-  showLoading('Uploading…');
+  showLoading(t('msg.uploading'));
   const fd = new FormData();
   fd.append('image', file);
 
   try {
     const r  = await fetch('/api/upload', { method: 'POST', body: fd });
     const d  = await r.json();
-    if (!r.ok) throw new Error(d.error || 'Upload failed');
+    if (!r.ok) throw new Error(d.error || t('msg.upload_failed'));
 
     S.sessionId = d.session_id;
     S.imageW    = d.width;
@@ -173,7 +173,7 @@ async function handleFileSelect(file) {
     showCanvasStack();
     document.getElementById('zoomControls').classList.remove('hidden');
 
-    toast('Image uploaded ✓', 'success');
+    toast(t('msg.upload_ok'), 'success');
   } catch (err) {
     toast(err.message, 'error');
   } finally {
@@ -406,11 +406,11 @@ function selectEngine(btn) {
 }
 
 async function runInpaint() {
-  if (!S.sessionId) { toast('No image loaded.', 'error'); return; }
+  if (!S.sessionId) { toast(t('msg.no_image'), 'error'); return; }
 
   const maskData = getMaskDataURL();
   // Check mask is not empty
-  if (isMaskEmpty()) { toast('Paint a mask over the text first.', 'error'); return; }
+  if (isMaskEmpty()) { toast(t('msg.paint_mask_first'), 'error'); return; }
 
   const model  = document.getElementById('modelSelect').value;
   const prompt = document.getElementById('inpaintPrompt').value ||
@@ -420,7 +420,7 @@ async function runInpaint() {
 
   const endpoint = S.engine === 'comfyui' ? '/api/comfyui/inpaint' : '/api/inpaint';
 
-  showProgress('Inpainting… this may take 10–60 seconds');
+  showProgress(t('msg.inpainting'));
   document.getElementById('btnInpaint').disabled = true;
 
   try {
@@ -436,7 +436,7 @@ async function runInpaint() {
       }),
     });
     const d = await r.json();
-    if (!r.ok) throw new Error(d.error || 'Inpainting failed');
+    if (!r.ok) throw new Error(d.error || t('msg.inpaint_failed'));
 
     S.urls.inpainted = d.image_url;
     S.urls.current   = d.image_url;
@@ -450,7 +450,7 @@ async function runInpaint() {
     }
 
     await loadImageToCanvas(d.image_url);
-    toast('Inpainting complete ✓', 'success');
+    toast(t('msg.inpaint_ok'), 'success');
 
     document.getElementById('btnStep3Next').style.display = 'block';
 
@@ -474,16 +474,16 @@ async function runInpaint() {
 // ── Reset back to the AI-placed version (button in Step 4) ──
 async function rePlaceAIText() {
   if (!S.sample || !S.sample.ocr_text) {
-    toast('No AI sample available — run inpainting first.', 'error');
+    toast(t('msg.no_sample'), 'error');
     return;
   }
-  showLoading('Re-placing text with AI style…');
+  showLoading(t('msg.retypesetting'));
   try {
     // Re-fill the form with sampled values, then re-bake the text
     S._sampleApplied = false;
     applySampleStyle();
     await autoPlaceSampledText();
-    toast('Reset to AI auto-placement ✓', 'success');
+    toast(t('msg.reset_ai_ok'), 'success');
   } catch (err) {
     toast(err.message, 'error');
   } finally {
@@ -544,7 +544,7 @@ function renderTextLayerDataURL(textOverride, opts) {
 // ── Send the rendered text layer to backend for compositing ──
 async function composeTextOnBackend(textOverride, opts) {
   const dataURL = renderTextLayerDataURL(textOverride, opts);
-  if (!dataURL) throw new Error('No text to compose');
+  if (!dataURL) throw new Error(t('msg.no_text_to_compose'));
 
   const r = await fetch('/api/compose-text', {
     method:  'POST',
@@ -555,7 +555,7 @@ async function composeTextOnBackend(textOverride, opts) {
     }),
   });
   const d = await r.json();
-  if (!r.ok) throw new Error(d.error || 'Compose failed');
+  if (!r.ok) throw new Error(d.error || t('msg.compose_failed'));
 
   S.urls.withText = d.image_url;
   S.urls.current  = d.image_url;
@@ -675,17 +675,17 @@ function openReplaceModal() {
   const summaryEl       = document.getElementById('modalSampleSummary');
 
   if (!modal || !originalTextEl || !newTextEl) {
-    console.warn('Modal not in DOM — using native prompt fallback. Hard-refresh (Ctrl+Shift+R) to load the new UI.');
+    console.warn(t('msg.modal_fallback'));
     const promptMsg =
-      `Original text (detected): ${orig || '(none)'}\n\n` +
-      `What should the new text say? It will be placed in the masked area.`;
+      `${t('msg.prompt_original', { orig: orig || t('msg.none') })}\n\n` +
+      t('msg.prompt_question');
     const newText = window.prompt(promptMsg, orig);
     if (newText && newText.trim()) {
-      showLoading('Placing text…');
+      showLoading(t('msg.placing_text'));
       autoPlaceSampledText(newText.trim())
         .then(() => {
           document.getElementById('textInput').value = newText.trim();
-          toast('Text placed ✓', 'success');
+          toast(t('msg.text_placed'), 'success');
           goStep(4);
         })
         .catch(err => toast(err.message, 'error'))
@@ -697,7 +697,8 @@ function openReplaceModal() {
   }
 
   // Fill in the original OCR'd text + sampled style chips
-  originalTextEl.textContent = orig || '(no text detected)';
+  originalTextEl.dataset.empty = orig ? '' : '1';
+  originalTextEl.textContent = orig || t('msg.no_text_recognized');
   newTextEl.value = orig;
 
   // Sample summary
@@ -705,12 +706,12 @@ function openReplaceModal() {
   const h = s.bbox ? (s.bbox[3] - s.bbox[1]) : 0;
   if (summaryEl) {
     summaryEl.innerHTML = `
-      <strong>Style detected:</strong>
+      <strong>${t('sample.detected_style')}</strong>
       <span class="chip"><span class="chip-color" style="background:${s.color}"></span>${s.color}</span>
       <span class="chip">${s.best_family || '?'}</span>
-      ${s.bold   ? '<span class="chip">Bold</span>'   : ''}
-      ${s.italic ? '<span class="chip">Italic</span>' : ''}
-      <span class="chip">${w}×${h}px area</span>
+      ${s.bold   ? `<span class="chip">${t('sample.bold')}</span>`   : ''}
+      ${s.italic ? `<span class="chip">${t('sample.italic')}</span>` : ''}
+      <span class="chip">${t('sample.region', { w, h })}</span>
     `;
   }
 
@@ -736,25 +737,25 @@ function closeReplaceModal(jumpToStep4 = true) {
 async function confirmReplaceText() {
   const newText = document.getElementById('modalNewText').value.trim();
   if (!newText) {
-    toast('Enter the replacement text first.', 'error');
+    toast(t('msg.enter_replacement'), 'error');
     return;
   }
 
   // Disable button during processing
   const btn = document.getElementById('modalPlaceBtn');
   btn.disabled = true;
-  btn.textContent = '⏳ Placing…';
+  btn.textContent = t('msg.placing');
 
   try {
     await autoPlaceSampledText(newText);
-    toast(`Text "${newText.slice(0, 40)}${newText.length > 40 ? '…' : ''}" placed ✓`, 'success');
+    toast(t('msg.text_placed_named', { text: newText.slice(0, 40) + (newText.length > 40 ? '…' : '') }), 'success');
     // Pre-fill Step 4 textarea with the placed text
     document.getElementById('textInput').value = newText;
     closeReplaceModal(true);
   } catch (err) {
     toast(err.message, 'error');
     btn.disabled = false;
-    btn.textContent = '✨ Place Text in Masked Area';
+    btn.textContent = t('modal.place');
   }
 }
 
@@ -798,21 +799,21 @@ function renderSampleBox() {
     .map(m => `<span class="chip">${m.family}</span>`).join('');
 
   const groqLine = s.groq
-    ? `<div style="margin-top:6px"><strong>🤖 Groq says:</strong>
+    ? `<div style="margin-top:6px"><strong>${t('sample.groq')}</strong>
          <span class="chip">${s.groq.family || '?'}</span>
          <span class="chip">${s.groq.weight || ''}</span>
          <span class="chip">${s.groq.style || ''}</span>
-         <span class="chip">conf: ${s.groq.confidence || '?'}</span>
+         <span class="chip">${t('sample.confidence', { v: s.groq.confidence || '?' })}</span>
        </div>`
     : '';
 
   const ocrLine = s.ocr_text
-    ? `<div style="margin-top:6px"><strong>OCR text:</strong> "${s.ocr_text}"</div>`
+    ? `<div style="margin-top:6px"><strong>${t('sample.ocr')}</strong>“${s.ocr_text}”</div>`
     : '';
 
   const posLine = (s.bbox && s.bbox.length === 4)
     ? `<div style="margin-top:4px;font-size:.72rem;opacity:.75">
-         Position: (${s.bbox[0]}, ${s.bbox[1]}) · size ${s.bbox[2]-s.bbox[0]}×${s.bbox[3]-s.bbox[1]}px
+        ${t('sample.position', { x: s.bbox[0], y: s.bbox[1], w: s.bbox[2]-s.bbox[0], h: s.bbox[3]-s.bbox[1] })}
        </div>`
     : '';
 
@@ -820,19 +821,19 @@ function renderSampleBox() {
     <div>
       <span class="chip"><span class="chip-color" style="background:${s.color}"></span>${s.color}</span>
       <span class="chip">${s.font_size}px</span>
-      ${s.bold   ? '<span class="chip">Bold</span>'   : ''}
-      ${s.italic ? '<span class="chip">Italic</span>' : ''}
-      ${s.is_serif ? '<span class="chip">Serif</span>' : '<span class="chip">Sans-serif</span>'}
+      ${s.bold   ? `<span class="chip">${t('sample.bold')}</span>`   : ''}
+      ${s.italic ? `<span class="chip">${t('sample.italic')}</span>` : ''}
+      ${s.is_serif ? `<span class="chip">${t('sample.serif')}</span>` : `<span class="chip">${t('sample.sans')}</span>`}
     </div>
     ${groqLine}
     ${ocrLine}
-    <div style="margin-top:6px"><strong>Best matches:</strong> ${matches || '(none)'}</div>
+    <div style="margin-top:6px"><strong>${t('sample.best_font')}</strong> ${matches || t('msg.none')}</div>
     ${posLine}
   `;
 }
 
 function applySampleStyle() {
-  if (!S.sample) { toast('No sample available — paint a mask and run inpainting first.', 'error'); return; }
+  if (!S.sample) { toast(t('msg.no_sample_data'), 'error'); return; }
   const s = S.sample;
 
   document.getElementById('textColor').value = s.color;
@@ -888,7 +889,7 @@ function applySampleStyle() {
   if (sel.options.length <= 1) {
     // Lazy-load fonts
     fetch('/api/fonts').then(r => r.json()).then(d => {
-      sel.innerHTML = '<option value="">System default</option>';
+      sel.innerHTML = `<option value="">${t('font.default')}</option>`;
       d.fonts.forEach(f => {
         const o = document.createElement('option');
         o.value = o.textContent = f;
@@ -900,7 +901,7 @@ function applySampleStyle() {
     setFamily();
   }
 
-  toast(`Applied sampled style: ${s.best_family}`, 'success');
+  toast(t('msg.sample_applied', { font: s.best_family }), 'success');
 }
 
 function deactivateTextTool() {
@@ -970,7 +971,7 @@ function updateTextPreview() {
 async function applyText() {
   if (!S.sessionId) return;
   const text = document.getElementById('textInput').value.trim();
-  if (!text) { toast('Enter some text first.', 'error'); return; }
+  if (!text) { toast(t('msg.enter_text'), 'error'); return; }
 
   const autoFit = document.getElementById('chkAutoFit')?.checked;
 
@@ -989,7 +990,7 @@ async function applyText() {
     document.getElementById('textY').value = bb[1];
   }
 
-  showLoading(autoFit ? 'Fitting text to masked area…' : 'Applying text…');
+  showLoading(autoFit ? t('msg.autofit_text') : t('msg.applying_text'));
   try {
     // ── Use the BROWSER canvas as the source of truth ──
     // composeTextOnBackend renders text via HTML5 Canvas, sends to backend,
@@ -1000,9 +1001,9 @@ async function applyText() {
     ctxText.clearRect(0, 0, cvText.width, cvText.height);
     document.getElementById('textCursor').classList.add('hidden');
 
-    toast('Text applied ✓', 'success');
+    toast(t('msg.text_applied'), 'success');
   } catch (err) {
-    toast(err.message || 'Text overlay failed', 'error');
+    toast(err.message || t('msg.text_overlay_failed'), 'error');
   } finally {
     hideLoading();
   }
@@ -1048,7 +1049,7 @@ function findCanvasFitSize(text, targetW, targetH) {
 
 async function undoText() {
   if (!S.sessionId) return;
-  showLoading('Undoing…');
+  showLoading(t('msg.undoing'));
   try {
     const r = await fetch('/api/undo-text', {
       method: 'POST',
@@ -1059,7 +1060,7 @@ async function undoText() {
     if (!r.ok) throw new Error(d.error);
     S.urls.current = d.image_url;
     await loadImageToCanvas(d.image_url);
-    toast('Text undone', 'success');
+    toast(t('msg.undo_ok'), 'success');
   } catch (err) {
     toast(err.message, 'error');
   } finally {
@@ -1091,15 +1092,15 @@ async function loadFonts() {
     const r = await fetch('/api/fonts');
     const d = await r.json();
     const sel = document.getElementById('fontFamily');
-    sel.innerHTML = '<option value="">System default</option>';
+    sel.innerHTML = `<option value="">${t('font.default')}</option>`;
     d.fonts.forEach(f => {
       const o = document.createElement('option');
       o.value = o.textContent = f;
       sel.appendChild(o);
     });
-    toast(`${d.fonts.length} fonts loaded`, 'success');
+    toast(t('msg.fonts_loaded', { n: d.fonts.length }), 'success');
   } catch (err) {
-    toast('Could not load fonts: ' + err.message, 'error');
+    toast(t('msg.fonts_failed', { e: err.message }), 'error');
   }
 }
 
@@ -1111,7 +1112,7 @@ function setupSavePanel() {
 
 async function saveImage() {
   if (!S.sessionId) return;
-  showLoading('Saving…');
+  showLoading(t('msg.saving'));
   try {
     const r = await fetch('/api/save', {
       method: 'POST',
@@ -1122,17 +1123,17 @@ async function saveImage() {
       }),
     });
     const d = await r.json();
-    if (!r.ok) throw new Error(d.error || 'Save failed');
+    if (!r.ok) throw new Error(d.error || t('msg.save_failed'));
 
     S.downloadUrl = d.download_url;
 
     const box = document.getElementById('saveResult');
-    box.innerHTML = `✓ Saved to <code>output/${d.filename}</code>`;
+    box.innerHTML = t('msg.saved_to', { name: d.filename });
     box.className = 'info-box success';
     box.classList.remove('hidden');
 
     document.getElementById('btnDownload').style.display = 'flex';
-    toast('Image saved ✓', 'success');
+    toast(t('msg.save_ok'), 'success');
   } catch (err) {
     toast(err.message, 'error');
   } finally {
@@ -1165,7 +1166,7 @@ function showComparison(which) {
 }
 
 function startOver() {
-  if (!confirm('Start over? This clears the current session.')) return;
+  if (!confirm(t('msg.confirm_restart'))) return;
   S.sessionId   = null;
   S.currentStep = 1;
   S.inpaintDone = false;
@@ -1215,7 +1216,7 @@ function hideProgress() {
 }
 
 // ── Loading overlay ───────────────────────────────────────────
-function showLoading(msg = 'Processing…') {
+function showLoading(msg = t('loading.default')) {
   document.getElementById('loadingMsg').textContent = msg;
   document.getElementById('loadingOverlay').classList.remove('hidden');
 }
@@ -1233,6 +1234,7 @@ const AD = {
   ocr:         [],   // ["text", ...] per box
   maskUrl:     null,
   boxOverlays: [],   // {el, x0,y0,x1,y1} drawn on canvas wrapper
+  lastDetect:  null, // last /api/auto-detect summary for i18n refresh
 };
 
 // ── Batch tab step routing (injected into existing goStep at runtime) ─
@@ -1264,6 +1266,14 @@ function initBatchPanel() {
   if (!folderInput.value) folderInput.value = '~/Desktop';
 }
 
+function toggleRegionOverrides() {
+  const list = document.getElementById('batchOverridesList');
+  const btn  = document.getElementById('btnToggleOverrides');
+  if (!list) return;
+  const hidden = list.classList.toggle('hidden');
+  if (btn) btn.textContent = t(hidden ? 'batch.show' : 'batch.hide');
+}
+
 function toggleBatchColorAuto(auto) {
   document.getElementById('batchColor').disabled = auto;
 }
@@ -1275,14 +1285,15 @@ async function batchScanFolder() {
   try {
     const r = await fetch(`/api/batch/scan?folder=${encodeURIComponent(folder)}`);
     const d = await r.json();
-    if (!r.ok) { toast(d.error || 'Scan failed', 'error'); return; }
+    if (!r.ok) { toast(d.error || t('msg.scan_failed'), 'error'); return; }
+    _lastScanData = d;
 
     const el = document.getElementById('batchScanResult');
     if (!d.images.length) {
-      el.innerHTML = '<p style="color:var(--text-dim)">No processable images found.</p>';
+      el.innerHTML = `<p style="color:var(--text-dim)">${t('msg.no_images')}</p>`;
     } else {
       el.innerHTML =
-        `<div class="scan-header">Found <strong>${d.count}</strong> image(s) in <code>${d.folder}</code></div>` +
+        `<div class="scan-header">${t('batch.found_images', { folder: d.folder, n: d.count })}</div>` +
         '<ul class="scan-list">' +
         d.images.map(img =>
           `<li><span class="scan-name">${img.name}</span><span class="scan-size">${img.size_kb} KB</span></li>`
@@ -1291,14 +1302,14 @@ async function batchScanFolder() {
     }
     el.classList.remove('hidden');
   } catch (err) {
-    toast('Scan error: ' + err.message, 'error');
+    toast(t('msg.scan_error', { e: err.message }), 'error');
   }
 }
 
 // ── Run batch ─────────────────────────────────────────────────
 async function runBatch() {
   const replText = document.getElementById('batchReplaceText').value.trim();
-  if (!replText) { toast('Enter replacement text first.', 'error'); return; }
+  if (!replText) { toast(t('msg.enter_replacement'), 'error'); return; }
 
   const folder    = document.getElementById('batchFolder').value.trim() || '~/Desktop';
   const model     = document.getElementById('batchModel').value;
@@ -1319,7 +1330,7 @@ async function runBatch() {
   // Show progress
   document.getElementById('batchProgress').classList.remove('hidden');
   document.getElementById('batchProgressFill').style.width = '0%';
-  document.getElementById('batchProgressLabel').textContent = 'Sending to server…';
+  document.getElementById('batchProgressLabel').textContent = t('batch.sending');
   document.getElementById('btnRunBatch').disabled = true;
 
   let pct = 0;
@@ -1330,7 +1341,7 @@ async function runBatch() {
 
   try {
     document.getElementById('batchProgressLabel').textContent =
-      'Processing… this can take several minutes';
+      t('batch.processing_long');
 
     const r = await fetch('/api/batch/process', {
       method:  'POST',
@@ -1341,14 +1352,14 @@ async function runBatch() {
 
     clearInterval(ticker);
     document.getElementById('batchProgressFill').style.width = '100%';
-    document.getElementById('batchProgressLabel').textContent = 'Done ✓';
+    document.getElementById('batchProgressLabel').textContent = t('batch.done');
 
-    if (!r.ok) throw new Error(d.error || 'Batch failed');
+    if (!r.ok) throw new Error(d.error || t('msg.batch_failed'));
     renderBatchResults(d);
-    toast(`Batch done: ${d.succeeded}/${d.processed} succeeded`, d.failed > 0 ? 'error' : 'success');
+    toast(t('msg.batch_done', { ok: d.succeeded, total: d.processed }), d.failed > 0 ? 'error' : 'success');
   } catch (err) {
     clearInterval(ticker);
-    document.getElementById('batchProgressLabel').textContent = 'Error';
+    document.getElementById('batchProgressLabel').textContent = t('batch.error');
     toast(err.message, 'error');
   } finally {
     document.getElementById('btnRunBatch').disabled = false;
@@ -1359,6 +1370,7 @@ async function runBatch() {
 }
 
 function renderBatchResults(summary) {
+  _lastBatchSummary = summary;
   const el = document.getElementById('batchResults');
   el.classList.remove('hidden');
 
@@ -1367,9 +1379,9 @@ function renderBatchResults(summary) {
   let html = `
     <div class="batch-summary">
       <span>${statusIcon}</span>
-      <span><strong>${summary.succeeded}</strong> succeeded</span>
-      <span><strong>${summary.no_text || 0}</strong> no text</span>
-      <span><strong>${summary.failed}</strong> failed</span>
+      <span><strong>${summary.succeeded}</strong> ${t('batch.stat_success')}</span>
+      <span><strong>${summary.no_text || 0}</strong> ${t('batch.stat_no_text')}</span>
+      <span><strong>${summary.failed}</strong> ${t('batch.stat_failed')}</span>
       <span class="dim">${summary.timestamp}</span>
     </div>
     <ul class="batch-file-list">
@@ -1381,7 +1393,7 @@ function renderBatchResults(summary) {
     const name  = f.file  ? f.file.split('/').pop() : '?';
     const out   = f.output_path ? f.output_path.split('/').pop() : '';
     const extra = f.status === 'success'
-      ? `→ ${out}  (${f.replaced || 0}/${f.regions} regions)`
+      ? t('batch.regions', { out, n: f.replaced || 0, total: f.regions })
       : (f.error ? f.error.slice(0, 80) : '');
 
     html += `<li class="bf-item ${cls}">
@@ -1405,11 +1417,12 @@ async function viewBatchLog() {
     const d = await r.json();
     if (!r.ok) { toast(d.error, 'error'); return; }
 
+    _lastLogData = d;
     if (!d.runs.length) {
-      el.innerHTML = '<p style="color:var(--text-dim)">No batch runs recorded yet.</p>';
+      el.innerHTML = `<p style="color:var(--text-dim)">${t('msg.no_log')}</p>`;
     } else {
       const last5 = d.runs.slice(-5).reverse();
-      el.innerHTML = '<div class="log-path">Log: <code>' + d.log_path + '</code></div>' +
+      el.innerHTML = `<div class="log-path">${t('batch.log_path')}<code>${d.log_path}</code></div>` +
         last5.map(run => `
           <div class="log-run">
             <span class="log-ts">${run.timestamp}</span>
@@ -1420,17 +1433,17 @@ async function viewBatchLog() {
     }
     el.classList.remove('hidden');
   } catch (err) {
-    toast('Log error: ' + err.message, 'error');
+    toast(t('msg.log_failed', { e: err.message }), 'error');
   }
 }
 
 // ── Auto-Detect text in current session ──────────────────────
 async function runAutoDetect() {
-  if (!S.sessionId) { toast('Upload an image first.', 'error'); return; }
+  if (!S.sessionId) { toast(t('msg.upload_first'), 'error'); return; }
 
   const btn = document.getElementById('btnAutoDetect');
   btn.disabled    = true;
-  btn.textContent = '⏳ Detecting…';
+  btn.textContent = t('msg.detecting');
 
   try {
     const r = await fetch('/api/auto-detect', {
@@ -1439,15 +1452,16 @@ async function runAutoDetect() {
       body:    JSON.stringify({ session_id: S.sessionId, use_groq: true }),
     });
     const d = await r.json();
-    if (!r.ok) throw new Error(d.error || 'Detection failed');
+    if (!r.ok) throw new Error(d.error || t('msg.detect_failed'));
 
     AD.boxes   = d.boxes   || [];
     AD.ocr     = d.ocr     || [];
     AD.maskUrl = d.mask_url;
 
     if (!AD.boxes.length) {
+      AD.lastDetect = { empty: true };
       document.getElementById('autoDetectResult').innerHTML =
-        '<span style="color:var(--warn)">⚠ No text detected — try painting the mask manually.</span>';
+        `<span style="color:var(--warn)">${t('msg.no_text_detected')}</span>`;
       document.getElementById('autoDetectResult').classList.remove('hidden');
       return;
     }
@@ -1457,20 +1471,19 @@ async function runAutoDetect() {
 
     // Show summary
     const infoEl = document.getElementById('autoDetectResult');
-    infoEl.innerHTML =
-      `🔍 Detected <strong>${d.total_regions}</strong> region(s) via <em>${d.method}</em>. ` +
-      `<button class="btn btn-sm" onclick="openAutoReplaceModal()" style="margin-left:8px">Replace…</button>`;
+    AD.lastDetect = { empty: false, method: d.method, total: d.total_regions };
+    infoEl.innerHTML = _autoDetectInfoHtml(AD.lastDetect);
     infoEl.classList.remove('hidden');
 
     // Load the generated mask into cvMask so user can proceed normally
     if (d.mask_url) await applyAutoMaskToCanvas(d.mask_url);
 
-    toast(`Detected ${d.total_regions} text region(s) ✓`, 'success');
+    toast(t('msg.detect_ok', { n: d.total_regions }), 'success');
   } catch (err) {
     toast(err.message, 'error');
   } finally {
     btn.disabled    = false;
-    btn.textContent = '🔍 Auto-Detect Text';
+    btn.textContent = t('p2.autodetect');
   }
 }
 
@@ -1558,11 +1571,15 @@ function openAutoReplaceModal() {
           ${ocr ? `<span class="ar-ocr">"${ocr}"</span>` : ''}
         </div>
         <input class="ar-text-input" id="arText_${i}"
-               placeholder="${ocr || 'Replacement text…'}"
+               placeholder="${ocr || t('ar.region_ph')}"
                oninput="arClearGlobalIfCustom()">
       </div>
     `;
   }).join('');
+  AD.boxes.forEach((_, i) => {
+    const inp = document.getElementById(`arText_${i}`);
+    if (inp) inp.dataset.ocr = AD.ocr[i] || '';
+  });
 
   modal.classList.remove('hidden');
 }
@@ -1603,12 +1620,12 @@ async function applyAutoReplace() {
   }).filter(r => r.text);
 
   if (!replacements.length) {
-    toast('Enter replacement text for at least one region.', 'error');
+    toast(t('msg.enter_region_text'), 'error');
     return;
   }
 
   closeAutoReplaceModal();
-  showLoading('Inpainting + rendering replacement text…');
+  showLoading(t('msg.auto_replacing'));
 
   try {
     const r = await fetch('/api/auto-replace', {
@@ -1623,7 +1640,7 @@ async function applyAutoReplace() {
       }),
     });
     const d = await r.json();
-    if (!r.ok) throw new Error(d.error || 'Auto-replace failed');
+    if (!r.ok) throw new Error(d.error || t('msg.auto_replace_failed'));
 
     S.urls.withText = d.image_url;
     S.urls.current  = d.image_url;
@@ -1634,7 +1651,7 @@ async function applyAutoReplace() {
     AD.boxOverlays = [];
 
     await loadImageToCanvas(d.image_url);
-    toast(`Replaced ${d.results?.filter(r=>r.status==='ok').length || '?'} region(s) ✓`, 'success');
+    toast(t('msg.replaced_regions', { n: d.results?.filter(r=>r.status==='ok').length || '?' }), 'success');
     goStep(5);   // jump to Save
   } catch (err) {
     toast(err.message, 'error');
@@ -1731,10 +1748,10 @@ function frAddPair() {
   row.className = 'fr-pair-row';
   row.dataset.id = id;
   row.innerHTML  = `
-    <input type="text" class="fr-find"    placeholder="Find…"         autocomplete="off">
+    <input type="text" class="fr-find"    placeholder="${t('fr.find_ph')}"         autocomplete="off">
     <span  class="fr-arrow">→</span>
-    <input type="text" class="fr-replace" placeholder="Replace with…" autocomplete="off">
-    <button class="btn-icon danger" title="Remove pair"
+    <input type="text" class="fr-replace" placeholder="${t('fr.replace_ph')}" autocomplete="off">
+    <button class="btn-icon danger" title="${t('fr.delete_pair')}"
             onclick="this.closest('.fr-pair-row').remove()">✕</button>
   `;
   list.appendChild(row);
@@ -1743,7 +1760,7 @@ function frAddPair() {
 
 // ── Run ───────────────────────────────────────────────────────
 async function runFindReplace() {
-  if (!FR.file) { toast('Upload an image first.', 'warn'); return; }
+  if (!FR.file) { toast(t('msg.upload_first'), 'warn'); return; }
 
   // Collect pairs
   const pairs = [];
@@ -1752,13 +1769,13 @@ async function runFindReplace() {
     const replace = row.querySelector('.fr-replace').value.trim();
     if (find) pairs.push({ find, replace });
   });
-  if (!pairs.length) { toast('Add at least one word to find.', 'warn'); return; }
+  if (!pairs.length) { toast(t('msg.add_find_word'), 'warn'); return; }
 
   const model      = document.getElementById('frModel').value;
   const font       = document.getElementById('frFont').value.trim();
   const autoRotate = document.getElementById('frAutoRotate').checked;
 
-  showLoading('Finding and replacing text…');
+  showLoading(t('msg.finding_replacing'));
   document.getElementById('btnRunFR').disabled = true;
 
   const fd = new FormData();
@@ -1795,26 +1812,27 @@ async function runFindReplace() {
         });
       }
       if (data.not_found && data.not_found.length) {
-        html += `<p class="warn-text mt-sm">Not found: ${data.not_found.map(_esc).join(', ')}</p>`;
+        html += `<p class="warn-text mt-sm">${t('fr.not_found')}${data.not_found.map(_esc).join(', ')}</p>`;
       }
+      FR.lastResult = data;
       document.getElementById('frSummary').innerHTML = html;
 
       // Wire download link
       document.getElementById('frDownloadBtn').href = data.image_url;
 
-      toast(`✓ Replaced ${data.replaced} word(s)`, 'success');
+      toast(t('msg.replaced_words', { n: data.replaced }), 'success');
 
     } else if (data.status === 'no_match') {
       const detected = (data.detected || []).slice(0, 12).join(', ');
-      toast(`No match found. Detected words: ${detected || '(none)'}`, 'warn');
+      toast(t('msg.no_match', { words: detected || t('msg.none') }), 'warn');
 
     } else {
-      toast(data.error || 'Replace failed', 'error');
+      toast(data.error || t('msg.replace_failed'), 'error');
     }
 
   } catch (err) {
     hideLoading();
-    toast('Network error: ' + err.message, 'error');
+    toast(t('msg.network_error', { e: err.message }), 'error');
   } finally {
     document.getElementById('btnRunFR').disabled = false;
   }
@@ -1823,6 +1841,123 @@ async function runFindReplace() {
 function _esc(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
+
+// ═════════════════════════════════════════════════════════════
+// i18n — refresh dynamic content when language changes
+// ═════════════════════════════════════════════════════════════
+let _lastScanData = null;
+let _lastBatchSummary = null;
+let _lastLogData = null;
+
+function _autoDetectInfoHtml(info) {
+  if (!info) return '';
+  if (info.empty) {
+    return `<span style="color:var(--warn)">${t('msg.no_text_detected')}</span>`;
+  }
+  return t('msg.detected_regions', { method: info.method, n: info.total }) +
+    `<button class="btn btn-sm" onclick="openAutoReplaceModal()" style="margin-left:8px">${t('msg.replace_btn')}</button>`;
+}
+
+function _refreshDynamicI18n() {
+  // Font dropdown default option
+  const sel = document.getElementById('fontFamily');
+  if (sel && sel.options.length) sel.options[0].textContent = t('font.default');
+
+  // Sample box (Step 4)
+  if (S.sample) renderSampleBox();
+
+  // Replace-text modal
+  const replaceModal = document.getElementById('replaceModal');
+  if (replaceModal && !replaceModal.classList.contains('hidden') && S.sample) {
+    const s = S.sample;
+    const origEl = document.getElementById('modalOriginalText');
+    if (origEl && origEl.dataset.empty === '1') origEl.textContent = t('msg.no_text_recognized');
+    const summaryEl = document.getElementById('modalSampleSummary');
+    if (summaryEl) {
+      const w = s.bbox ? (s.bbox[2] - s.bbox[0]) : 0;
+      const h = s.bbox ? (s.bbox[3] - s.bbox[1]) : 0;
+      summaryEl.innerHTML = `
+        <strong>${t('sample.detected_style')}</strong>
+        <span class="chip"><span class="chip-color" style="background:${s.color}"></span>${s.color}</span>
+        <span class="chip">${s.best_family || '?'}</span>
+        ${s.bold   ? `<span class="chip">${t('sample.bold')}</span>`   : ''}
+        ${s.italic ? `<span class="chip">${t('sample.italic')}</span>` : ''}
+        <span class="chip">${t('sample.region', { w, h })}</span>
+      `;
+    }
+  }
+
+  // Auto-replace modal placeholders
+  AD.boxes.forEach((_, i) => {
+    const inp = document.getElementById(`arText_${i}`);
+    if (inp && !inp.value) inp.placeholder = inp.dataset.ocr || t('ar.region_ph');
+  });
+
+  // Auto-detect info
+  const detectEl = document.getElementById('autoDetectResult');
+  if (detectEl && !detectEl.classList.contains('hidden') && AD.lastDetect) {
+    detectEl.innerHTML = _autoDetectInfoHtml(AD.lastDetect);
+  }
+
+  // Batch scan result
+  const scanEl = document.getElementById('batchScanResult');
+  if (scanEl && !scanEl.classList.contains('hidden') && _lastScanData) {
+    const d = _lastScanData;
+    if (!d.images.length) {
+      scanEl.innerHTML = `<p style="color:var(--text-dim)">${t('msg.no_images')}</p>`;
+    } else {
+      scanEl.innerHTML =
+        `<div class="scan-header">${t('batch.found_images', { folder: d.folder, n: d.count })}</div>` +
+        '<ul class="scan-list">' +
+        d.images.map(img =>
+          `<li><span class="scan-name">${img.name}</span><span class="scan-size">${img.size_kb} KB</span></li>`
+        ).join('') +
+        '</ul>';
+    }
+  }
+
+  // Batch results
+  if (_lastBatchSummary) renderBatchResults(_lastBatchSummary);
+
+  // Batch log view
+  const logEl = document.getElementById('batchLogView');
+  if (logEl && !logEl.classList.contains('hidden') && _lastLogData) {
+    const d = _lastLogData;
+    if (!d.runs.length) {
+      logEl.innerHTML = `<p style="color:var(--text-dim)">${t('msg.no_log')}</p>`;
+    } else {
+      const last5 = d.runs.slice(-5).reverse();
+      logEl.innerHTML = `<div class="log-path">${t('batch.log_path')}<code>${d.log_path}</code></div>` +
+        last5.map(run => `
+          <div class="log-run">
+            <span class="log-ts">${run.timestamp}</span>
+            <span class="log-model">${run.model}</span>
+            <span class="log-stat">✓${run.succeeded} ✗${run.failed}</span>
+          </div>
+        `).join('');
+    }
+  }
+
+  // Find & replace summary
+  const frSummary = document.getElementById('frSummary');
+  if (frSummary && FR.lastResult && FR.lastResult.regions) {
+    let html = '';
+    FR.lastResult.regions.forEach(r => {
+      html += `<div class="fr-region-row">
+        <span class="fr-badge find">${_esc(r.find)}</span>
+        <span class="fr-arrow-sm">→</span>
+        <span class="fr-badge repl">${_esc(r.replace)}</span>
+        <span class="fr-ocr-tag">${r.ocr || ''}</span>
+      </div>`;
+    });
+    if (FR.lastResult.not_found && FR.lastResult.not_found.length) {
+      html += `<p class="warn-text mt-sm">${t('fr.not_found')}${FR.lastResult.not_found.map(_esc).join(', ')}</p>`;
+    }
+    frSummary.innerHTML = html;
+  }
+}
+
+if (window.onLangChange) onLangChange(_refreshDynamicI18n);
 
 // ── Toast ─────────────────────────────────────────────────────
 let _toastTimer;

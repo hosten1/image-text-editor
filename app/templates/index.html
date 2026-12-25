@@ -1,54 +1,58 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Image Text Editor</title>
+  <title data-i18n="app.title">图片文字编辑器</title>
   <link rel="stylesheet" href="/static/css/style.css">
 </head>
 <body>
   <!-- ── Header ─────────────────────────────────────────── -->
   <header class="app-header">
     <div class="header-left">
-      <span class="logo">🖼 Image Text Editor</span>
-      <span class="subtitle">Inpaint · Erase · Retype</span>
+      <span class="logo" data-i18n="app.logo">🖼 图片文字编辑器</span>
+      <span class="subtitle" data-i18n="app.subtitle">智能修复 · 擦除文字 · 重新排版</span>
     </div>
     <div class="header-right">
+      <div class="lang-switch" id="langSwitch" role="group" aria-label="Language / 语言">
+        <button class="lang-btn" data-lang="zh" onclick="setLang('zh')">中文</button>
+        <button class="lang-btn" data-lang="en" onclick="setLang('en')">EN</button>
+      </div>
       <div id="statusBar" class="status-bar">
         <span class="dot" id="dotIopaint"></span><span id="lblIopaint">IOPaint</span>
         <span class="dot" id="dotComfy"></span><span id="lblComfy">ComfyUI</span>
       </div>
-      <button class="btn btn-sm" onclick="checkHealth()">⟳ Status</button>
+      <button class="btn btn-sm" onclick="checkHealth()" data-i18n="status.check">⟳ 状态检测</button>
     </div>
   </header>
 
   <!-- ── Step Navigator ─────────────────────────────────── -->
   <nav class="step-nav">
     <div class="step active" data-step="1" onclick="goStep(1)">
-      <span class="step-num">1</span><span class="step-lbl">Upload</span>
+      <span class="step-num">1</span><span class="step-lbl" data-i18n="step.upload">上传图片</span>
     </div>
     <div class="step-arrow">›</div>
     <div class="step" data-step="2" onclick="goStep(2)">
-      <span class="step-num">2</span><span class="step-lbl">Mask</span>
+      <span class="step-num">2</span><span class="step-lbl" data-i18n="step.mask">涂抹遮罩</span>
     </div>
     <div class="step-arrow">›</div>
     <div class="step" data-step="3" onclick="goStep(3)">
-      <span class="step-num">3</span><span class="step-lbl">Inpaint</span>
+      <span class="step-num">3</span><span class="step-lbl" data-i18n="step.inpaint">修复背景</span>
     </div>
     <div class="step-arrow">›</div>
     <div class="step" data-step="4" onclick="goStep(4)">
-      <span class="step-num">4</span><span class="step-lbl">Add Text</span>
+      <span class="step-num">4</span><span class="step-lbl" data-i18n="step.text">添加文字</span>
     </div>
     <div class="step-arrow">›</div>
     <div class="step" data-step="5" onclick="goStep(5)">
-      <span class="step-num">5</span><span class="step-lbl">Save</span>
+      <span class="step-num">5</span><span class="step-lbl" data-i18n="step.save">保存图片</span>
     </div>
     <div class="step-divider">|</div>
     <div class="step batch-tab" data-step="batch" onclick="goStep('batch')">
-      <span class="step-num">⚡</span><span class="step-lbl">Batch</span>
+      <span class="step-num">⚡</span><span class="step-lbl" data-i18n="step.batch">批量处理</span>
     </div>
     <div class="step find-tab" data-step="findreplace" onclick="goStep('findreplace')">
-      <span class="step-num">🔤</span><span class="step-lbl">Find &amp; Replace</span>
+      <span class="step-num">🔤</span><span class="step-lbl" data-i18n="step.findreplace">查找替换</span>
     </div>
   </nav>
 
@@ -62,11 +66,11 @@
       <div id="dropZone" class="drop-zone">
         <div class="drop-content">
           <div class="drop-icon">⬆</div>
-          <p>Drop an image here</p>
-          <p class="drop-sub">or</p>
-          <label class="btn btn-primary" for="fileInput">Choose File</label>
+          <p data-i18n="drop.drag">将图片拖到此处</p>
+          <p class="drop-sub" data-i18n="drop.or">或</p>
+          <label class="btn btn-primary" for="fileInput" data-i18n="drop.choose">选择图片</label>
           <input type="file" id="fileInput" accept="image/*" style="display:none">
-          <p class="drop-hint">PNG · JPG · WEBP · BMP · TIFF  (max 50 MB)</p>
+          <p class="drop-hint" data-i18n="drop.hint">PNG · JPG · WEBP · BMP · TIFF（最大 50 MB）</p>
         </div>
       </div>
 
@@ -84,10 +88,10 @@
 
       <!-- Zoom controls -->
       <div id="zoomControls" class="zoom-controls hidden">
-        <button onclick="zoom(-0.1)" title="Zoom out">−</button>
+        <button onclick="zoom(-0.1)" data-i18n-title="zoom.out" title="缩小">−</button>
         <span id="zoomLabel">100%</span>
-        <button onclick="zoom(+0.1)" title="Zoom in">+</button>
-        <button onclick="zoomFit()" title="Fit to window">⊡</button>
+        <button onclick="zoom(+0.1)" data-i18n-title="zoom.in" title="放大">+</button>
+        <button onclick="zoomFit()" data-i18n-title="zoom.fit" title="适应窗口">⊡</button>
       </div>
     </div>
 
@@ -96,51 +100,53 @@
 
       <!-- ─── Step 1: Upload ────────────────────────────── -->
       <section id="panel1" class="panel active">
-        <h2>Step 1 — Upload Image</h2>
-        <p class="hint">Upload an image that has text you want to remove and replace.</p>
+        <h2 data-i18n="p1.title">步骤 1 — 上传图片</h2>
+        <p class="hint" data-i18n="p1.hint">上传一张包含需要擦除并替换文字的图片。</p>
         <div class="field">
-          <label class="btn btn-primary full-width" for="fileInput2">📂 Open Image…</label>
+          <label class="btn btn-primary full-width" for="fileInput2" data-i18n="p1.open">📂 打开图片…</label>
           <input type="file" id="fileInput2" accept="image/*" style="display:none">
         </div>
         <div id="imageInfo" class="info-box hidden"></div>
         <div class="field mt-auto">
-          <button class="btn btn-primary full-width" id="btnStep1Next" disabled onclick="goStep(2)">
-            Next: Paint Mask →
+          <button class="btn btn-primary full-width" id="btnStep1Next" disabled onclick="goStep(2)"
+                  data-i18n="p1.next">
+            下一步：涂抹遮罩 →
           </button>
         </div>
       </section>
 
       <!-- ─── Step 2: Mask ──────────────────────────────── -->
       <section id="panel2" class="panel hidden">
-        <h2>Step 2 — Paint Mask</h2>
-        <p class="hint">Paint over the text you want to <strong>erase</strong>. Or use <strong>Auto-Detect</strong> to let AI find the text for you.</p>
+        <h2 data-i18n="p2.title">步骤 2 — 涂抹遮罩</h2>
+        <p class="hint" data-i18n-html="p2.hint_html">涂抹要<strong>擦除</strong>的文字区域；也可以点击<strong>自动识别</strong>，让 AI 帮你找出文字。</p>
 
         <!-- Auto-Detect strip -->
         <div class="auto-detect-strip">
-          <button class="btn btn-accent full-width" id="btnAutoDetect" onclick="runAutoDetect()">
-            🔍 Auto-Detect Text
+          <button class="btn btn-accent full-width" id="btnAutoDetect" onclick="runAutoDetect()"
+                  data-i18n="p2.autodetect">
+            🔍 自动识别文字
           </button>
           <div id="autoDetectResult" class="auto-detect-info hidden"></div>
         </div>
 
-        <div class="field-divider"><span>or paint manually</span></div>
+        <div class="field-divider"><span data-i18n="p2.or_manual">或手动涂抹</span></div>
 
         <div class="tool-row">
-          <button class="tool-btn active" id="btnBrush" onclick="setTool('brush')" title="Brush">🖌</button>
-          <button class="tool-btn" id="btnEraser" onclick="setTool('eraser')" title="Eraser">🧹</button>
-          <button class="tool-btn" onclick="undoMask()" title="Undo">↩</button>
-          <button class="tool-btn" onclick="redoMask()" title="Redo">↪</button>
-          <button class="tool-btn danger" onclick="clearMask()" title="Clear mask">✕</button>
+          <button class="tool-btn active" id="btnBrush" onclick="setTool('brush')" data-i18n-title="tool.brush" title="画笔">🖌</button>
+          <button class="tool-btn" id="btnEraser" onclick="setTool('eraser')" data-i18n-title="tool.eraser" title="橡皮擦">🧹</button>
+          <button class="tool-btn" onclick="undoMask()" data-i18n-title="tool.undo" title="撤销">↩</button>
+          <button class="tool-btn" onclick="redoMask()" data-i18n-title="tool.redo" title="重做">↪</button>
+          <button class="tool-btn danger" onclick="clearMask()" data-i18n-title="tool.clear" title="清空遮罩">✕</button>
         </div>
 
         <div class="field">
-          <label>Brush size <span id="brushSizeVal">24</span>px</label>
+          <label><span data-i18n="p2.brush_size">画笔大小</span> <span id="brushSizeVal">24</span>px</label>
           <input type="range" id="brushSize" min="4" max="120" value="24"
                  oninput="document.getElementById('brushSizeVal').textContent=this.value">
         </div>
 
         <div class="field">
-          <label>Mask opacity <span id="maskOpVal">50</span>%</label>
+          <label><span data-i18n="p2.mask_opacity">遮罩不透明度</span> <span id="maskOpVal">50</span>%</label>
           <input type="range" id="maskOp" min="10" max="90" value="50"
                  oninput="updateMaskOpacity(this.value)">
         </div>
@@ -148,23 +154,23 @@
         <div class="field">
           <label class="checkbox-label">
             <input type="checkbox" id="chkShowMask" checked onchange="toggleMaskVisibility(this.checked)">
-            Show mask overlay
+            <span data-i18n="p2.show_mask">显示遮罩层</span>
           </label>
         </div>
 
         <div class="btn-row">
-          <button class="btn btn-secondary" onclick="goStep(1)">← Back</button>
-          <button class="btn btn-primary" id="btnStep2Next" onclick="goStep(3)">Next: Inpaint →</button>
+          <button class="btn btn-secondary" onclick="goStep(1)" data-i18n="btn.prev">← 上一步</button>
+          <button class="btn btn-primary" id="btnStep2Next" onclick="goStep(3)" data-i18n="p2.next">下一步：修复背景 →</button>
         </div>
       </section>
 
       <!-- ─── Step 3: Inpaint ───────────────────────────── -->
       <section id="panel3" class="panel hidden">
-        <h2>Step 3 — Inpaint Background</h2>
-        <p class="hint">AI fills in the masked region to reconstruct the background.</p>
+        <h2 data-i18n="p3.title">步骤 3 — 修复背景</h2>
+        <p class="hint" data-i18n="p3.hint">AI 会填充被遮罩的区域，重建背景。</p>
 
         <div class="field">
-          <label>Engine</label>
+          <label data-i18n="p3.engine">引擎</label>
           <div class="segmented" id="engineSeg">
             <button class="seg-btn active" data-val="iopaint" onclick="selectEngine(this)">IOPaint</button>
             <button class="seg-btn" data-val="comfyui" onclick="selectEngine(this)">ComfyUI</button>
@@ -172,81 +178,82 @@
         </div>
 
         <div class="field">
-          <label>Model</label>
+          <label data-i18n="p3.model">模型</label>
           <select id="modelSelect">
-            <option value="lama">LaMa — fast &amp; seamless (recommended)</option>
-            <option value="mat">MAT — complex backgrounds</option>
-            <option value="zits">ZITS — fine details</option>
-            <option value="sd-inpainting">SD Inpainting — Stable Diffusion</option>
+            <option value="lama" data-i18n="model.lama">LaMa — 快速且自然（推荐）</option>
+            <option value="mat" data-i18n="model.mat">MAT — 复杂背景</option>
+            <option value="zits" data-i18n="model.zits">ZITS — 精细细节</option>
+            <option value="sd-inpainting" data-i18n="model.sd">SD Inpainting — Stable Diffusion 重绘</option>
           </select>
         </div>
 
         <div class="field" id="promptField" style="display:none">
-          <label>Positive Prompt</label>
+          <label data-i18n="p3.prompt">正向提示词</label>
           <textarea id="inpaintPrompt" rows="2"
-            placeholder="seamless decorative background, high detail…"></textarea>
+            data-i18n-placeholder="p3.prompt_ph" placeholder="无缝衔接的装饰背景，高细节…"></textarea>
         </div>
 
         <div class="field" id="negPromptField" style="display:none">
-          <label>Negative Prompt</label>
+          <label data-i18n="p3.neg_prompt">负向提示词</label>
           <textarea id="inpaintNeg" rows="2"
-            placeholder="text, watermark, blurry…"></textarea>
+            data-i18n-placeholder="p3.neg_ph" placeholder="文字、水印、模糊…"></textarea>
         </div>
 
         <div id="inpaintProgress" class="progress-wrap hidden">
           <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
-          <span id="progressLabel">Running…</span>
+          <span id="progressLabel" data-i18n="p3.running">运行中…</span>
         </div>
 
         <div class="btn-row">
-          <button class="btn btn-secondary" onclick="goStep(2)">← Back</button>
-          <button class="btn btn-success full-width" id="btnInpaint" onclick="runInpaint()">
-            ✨ Run Inpainting
+          <button class="btn btn-secondary" onclick="goStep(2)" data-i18n="btn.prev">← 上一步</button>
+          <button class="btn btn-success full-width" id="btnInpaint" onclick="runInpaint()"
+                  data-i18n="p3.inpaint">
+            ✨ 开始修复
           </button>
         </div>
         <button class="btn btn-secondary full-width mt-sm" id="btnStep3Next"
-                style="display:none" onclick="goStep(4)">
-          Next: Add Text →
+                style="display:none" onclick="goStep(4)" data-i18n="p3.next">
+          下一步：添加文字 →
         </button>
       </section>
 
       <!-- ─── Step 4: Add Text ──────────────────────────── -->
       <section id="panel4" class="panel hidden">
-        <h2>Step 4 — Add Text</h2>
-        <p class="hint">Click on the canvas to position, then style and apply your text.</p>
+        <h2 data-i18n="p4.title">步骤 4 — 添加文字</h2>
+        <p class="hint" data-i18n="p4.hint">点击画布定位文字位置，然后设置样式并应用。</p>
 
         <!-- Sampled original text (auto-filled from Step 3) -->
         <div id="sampleBox" class="sample-box hidden">
-          <div class="sample-label">Original text reference:</div>
+          <div class="sample-label" data-i18n="p4.sample_label">原始文字参考：</div>
           <img id="sampleImg" class="sample-img" alt="">
           <div id="sampleMeta" class="sample-meta"></div>
-          <button class="btn btn-sm" onclick="applySampleStyle()">↺ Re-apply sampled style</button>
+          <button class="btn btn-sm" onclick="applySampleStyle()" data-i18n="p4.reapply">↺ 重新应用采样样式</button>
         </div>
 
         <div class="field">
-          <label>Text</label>
-          <textarea id="textInput" rows="3" placeholder="Enter your text here…"
+          <label data-i18n="p4.content">文字内容</label>
+          <textarea id="textInput" rows="3" data-i18n-placeholder="p4.content_ph" placeholder="在这里输入文字…"
                     oninput="updateTextPreview()"></textarea>
         </div>
 
         <div class="two-col">
           <div class="field">
-            <label>Font size <span id="fontSizeVal">48</span>px</label>
+            <label><span data-i18n="p4.font_size">字号</span> <span id="fontSizeVal">48</span>px</label>
             <input type="range" id="fontSize" min="8" max="300" value="48"
                    oninput="document.getElementById('fontSizeVal').textContent=this.value; updateTextPreview()">
           </div>
           <div class="field">
-            <label>Color</label>
+            <label data-i18n="p4.color">颜色</label>
             <input type="color" id="textColor" value="#000000" oninput="updateTextPreview()">
           </div>
         </div>
 
         <div class="field">
-          <label>Font family</label>
+          <label data-i18n="p4.font">字体</label>
           <select id="fontFamily" onchange="updateTextPreview()">
-            <option value="">System default</option>
+            <option value="" data-i18n="font.default">系统默认</option>
           </select>
-          <button class="btn btn-sm" onclick="loadFonts()" style="margin-top:4px">Load fonts</button>
+          <button class="btn btn-sm" onclick="loadFonts()" style="margin-top:4px" data-i18n="p4.load_fonts">加载字体</button>
         </div>
 
         <div class="tool-row">
@@ -259,24 +266,24 @@
 
         <div class="two-col">
           <div class="field">
-            <label>Stroke width <span id="strokeWVal">0</span>px</label>
+            <label><span data-i18n="p4.stroke_w">描边宽度</span> <span id="strokeWVal">0</span>px</label>
             <input type="range" id="strokeWidth" min="0" max="20" value="0"
                    oninput="document.getElementById('strokeWVal').textContent=this.value; updateTextPreview()">
           </div>
           <div class="field">
-            <label>Stroke color</label>
+            <label data-i18n="p4.stroke_color">描边颜色</label>
             <input type="color" id="strokeColor" value="#ffffff" oninput="updateTextPreview()">
           </div>
         </div>
 
         <div class="field">
-          <label>Opacity <span id="textOpVal">100</span>%</label>
+          <label><span data-i18n="p4.opacity">不透明度</span> <span id="textOpVal">100</span>%</label>
           <input type="range" id="textOpacity" min="10" max="100" value="100"
                  oninput="document.getElementById('textOpVal').textContent=this.value; updateTextPreview()">
         </div>
 
         <div class="field">
-          <label>Position (click canvas to set)</label>
+          <label data-i18n="p4.position">位置（点击画布设置）</label>
           <div class="pos-display">
             X: <input type="number" id="textX" value="50" onchange="updateTextPreview()">
             Y: <input type="number" id="textY" value="50" onchange="updateTextPreview()">
@@ -286,74 +293,74 @@
         <div class="field">
           <label class="checkbox-label">
             <input type="checkbox" id="chkAutoFit" checked>
-            <span>📐 Auto-fit text to masked area (scales font size)</span>
+            <span data-i18n="p4.autofit">📐 自动适配遮罩区域大小（自动缩放字号）</span>
           </label>
         </div>
 
         <div class="btn-row">
-          <button class="btn btn-secondary" onclick="goStep(3)">← Back</button>
-          <button class="btn btn-success" id="btnApplyText" onclick="applyText()">
-            ✓ Apply Text
+          <button class="btn btn-secondary" onclick="goStep(3)" data-i18n="btn.prev">← 上一步</button>
+          <button class="btn btn-success" id="btnApplyText" onclick="applyText()" data-i18n="p4.apply">
+            ✓ 应用文字
           </button>
         </div>
-        <button class="btn btn-primary full-width mt-sm" id="btnAIReplace" onclick="rePlaceAIText()">
-          🤖 Reset to AI Auto-Place
+        <button class="btn btn-primary full-width mt-sm" id="btnAIReplace" onclick="rePlaceAIText()" data-i18n="p4.ai_reset">
+          🤖 重置为 AI 自动排版
         </button>
-        <button class="btn btn-secondary full-width mt-sm" onclick="undoText()">↩ Undo Last Text</button>
-        <button class="btn btn-primary full-width mt-sm" onclick="goStep(5)">Next: Save →</button>
+        <button class="btn btn-secondary full-width mt-sm" onclick="undoText()" data-i18n="p4.undo">↩ 撤销上次文字</button>
+        <button class="btn btn-primary full-width mt-sm" onclick="goStep(5)" data-i18n="p4.next">下一步：保存图片 →</button>
       </section>
 
       <!-- ─── Step 5: Save ──────────────────────────────── -->
       <section id="panel5" class="panel hidden">
-        <h2>Step 5 — Save</h2>
-        <p class="hint">Save the final image to <code>output/</code> or download directly.</p>
+        <h2 data-i18n="p5.title">步骤 5 — 保存图片</h2>
+        <p class="hint" data-i18n-html="p5.hint_html">将最终图片保存到 <code>output/</code>，或直接下载。</p>
 
         <div class="field">
-          <label>Filename</label>
+          <label data-i18n="p5.filename">文件名</label>
           <input type="text" id="saveFilename" placeholder="my-edited-image.png">
         </div>
 
         <div class="field">
-          <label>Compare</label>
+          <label data-i18n="p5.compare">效果对比</label>
           <div class="segmented" id="compareSeg">
-            <button class="seg-btn active" data-val="final" onclick="showComparison('final')">Final</button>
-            <button class="seg-btn" data-val="original" onclick="showComparison('original')">Original</button>
-            <button class="seg-btn" data-val="inpainted" onclick="showComparison('inpainted')">Inpainted</button>
+            <button class="seg-btn active" data-val="final" onclick="showComparison('final')" data-i18n="p5.final">最终效果</button>
+            <button class="seg-btn" data-val="original" onclick="showComparison('original')" data-i18n="p5.original">原图</button>
+            <button class="seg-btn" data-val="inpainted" onclick="showComparison('inpainted')" data-i18n="p5.inpainted">修复后</button>
           </div>
         </div>
 
         <div class="btn-row column">
-          <button class="btn btn-success full-width" onclick="saveImage()">
-            💾 Save to output/
+          <button class="btn btn-success full-width" onclick="saveImage()" data-i18n="p5.save">
+            💾 保存到 output/
           </button>
           <button class="btn btn-primary full-width" id="btnDownload" style="display:none"
-                  onclick="downloadImage()">
-            ⬇ Download
+                  onclick="downloadImage()" data-i18n="p5.download">
+            ⬇ 下载图片
           </button>
         </div>
 
         <div id="saveResult" class="info-box hidden"></div>
 
         <div class="btn-row mt-sm">
-          <button class="btn btn-secondary" onclick="goStep(4)">← Back</button>
-          <button class="btn btn-secondary" onclick="startOver()">🔄 Start Over</button>
+          <button class="btn btn-secondary" onclick="goStep(4)" data-i18n="btn.prev">← 上一步</button>
+          <button class="btn btn-secondary" onclick="startOver()" data-i18n="p5.restart">🔄 重新开始</button>
         </div>
       </section>
 
       <!-- ─── Batch Mode Panel ─────────────────────────── -->
       <section id="panelBatch" class="panel hidden">
-        <h2>⚡ Batch Text Replacement</h2>
-        <p class="hint">
-          Automatically process <strong>all images</strong> in a folder — detect text,
-          erase it, and re-render replacement text in the original font &amp; position.
+        <h2 data-i18n="batch.title">⚡ 批量文字替换</h2>
+        <p class="hint" data-i18n-html="batch.hint_html">
+          自动处理文件夹中的<strong>所有图片</strong>——识别文字、擦除文字，
+          并按原字体和原位置重新渲染替换文字。
         </p>
 
         <!-- Folder selector -->
         <div class="field">
-          <label>Source folder</label>
+          <label data-i18n="batch.folder">源文件夹</label>
           <div class="folder-input-row">
             <input type="text" id="batchFolder" value="" placeholder="~/Desktop">
-            <button class="btn btn-sm" onclick="batchScanFolder()">Scan</button>
+            <button class="btn btn-sm" onclick="batchScanFolder()" data-i18n="batch.scan">扫描</button>
           </div>
         </div>
 
@@ -362,16 +369,16 @@
 
         <!-- Replacement text -->
         <div class="field">
-          <label>Replacement text <span class="hint-chip">applies to all detected text</span></label>
+          <label><span data-i18n="batch.repl">替换文字</span> <span class="hint-chip" data-i18n="batch.repl_chip">应用到所有识别到的文字</span></label>
           <textarea id="batchReplaceText" rows="2"
-            placeholder="Enter the text to insert in every detected region…"></textarea>
+            data-i18n-placeholder="batch.repl_ph" placeholder="输入要填入每个识别区域的文字…"></textarea>
         </div>
 
         <!-- Per-region overrides (populated after detection) -->
         <div id="batchRegionOverrides" class="batch-region-overrides hidden">
           <div class="field-label-row">
-            <label>Per-region overrides <span class="hint-chip">optional</span></label>
-            <button class="btn btn-sm" onclick="toggleRegionOverrides()">Hide</button>
+            <label><span data-i18n="batch.per_region">按区域单独设置</span> <span class="hint-chip" data-i18n="batch.optional">可选</span></label>
+            <button class="btn btn-sm" id="btnToggleOverrides" onclick="toggleRegionOverrides()" data-i18n="batch.hide">隐藏</button>
           </div>
           <div id="batchOverridesList"></div>
         </div>
@@ -379,15 +386,15 @@
         <!-- Manual font overrides -->
         <div class="two-col mt-sm">
           <div class="field">
-            <label>Font size override <span class="hint-chip">px, optional</span></label>
-            <input type="number" id="batchFontSize" placeholder="auto" min="6" max="300">
+            <label><span data-i18n="batch.font_size_ov">字号覆盖</span> <span class="hint-chip" data-i18n="batch.px_optional">px，可选</span></label>
+            <input type="number" id="batchFontSize" data-i18n-placeholder="batch.auto" placeholder="自动" min="6" max="300">
           </div>
           <div class="field">
-            <label>Color override <span class="hint-chip">optional</span></label>
+            <label><span data-i18n="batch.color_ov">颜色覆盖</span> <span class="hint-chip" data-i18n="batch.optional">可选</span></label>
             <input type="color" id="batchColor" value="#000000">
             <label class="checkbox-label" style="margin-top:4px">
               <input type="checkbox" id="batchColorAuto" checked onchange="toggleBatchColorAuto(this.checked)">
-              Auto-detect
+              <span data-i18n="batch.auto_detect">自动识别</span>
             </label>
           </div>
         </div>
@@ -395,27 +402,27 @@
         <!-- Inpaint engine -->
         <div class="two-col">
           <div class="field">
-            <label>Inpaint model</label>
+            <label data-i18n="batch.model">修复模型</label>
             <select id="batchModel">
-              <option value="lama">LaMa (recommended)</option>
+              <option value="lama" data-i18n="model.lama_short">LaMa（推荐）</option>
               <option value="mat">MAT</option>
               <option value="zits">ZITS</option>
             </select>
           </div>
           <div class="field">
-            <label>Inpaint prompt <span class="hint-chip">optional</span></label>
-            <input type="text" id="batchPrompt" placeholder="seamless background…">
+            <label><span data-i18n="batch.prompt">修复提示词</span> <span class="hint-chip" data-i18n="batch.optional">可选</span></label>
+            <input type="text" id="batchPrompt" data-i18n-placeholder="batch.prompt_ph" placeholder="无缝背景…">
           </div>
         </div>
 
         <!-- Run button + progress -->
         <div id="batchProgress" class="progress-wrap hidden">
           <div class="progress-bar"><div id="batchProgressFill" class="progress-fill"></div></div>
-          <span id="batchProgressLabel">Processing…</span>
+          <span id="batchProgressLabel" data-i18n="batch.processing">处理中…</span>
         </div>
 
-        <button class="btn btn-success full-width mt-sm" id="btnRunBatch" onclick="runBatch()">
-          🚀 Run Batch Replace
+        <button class="btn btn-success full-width mt-sm" id="btnRunBatch" onclick="runBatch()" data-i18n="batch.run">
+          🚀 开始批量替换
         </button>
 
         <!-- Results -->
@@ -423,8 +430,8 @@
 
         <!-- Log viewer -->
         <div class="field mt-sm">
-          <button class="btn btn-secondary full-width" onclick="viewBatchLog()">
-            📋 View Log File
+          <button class="btn btn-secondary full-width" onclick="viewBatchLog()" data-i18n="batch.view_log">
+            📋 查看日志
           </button>
           <div id="batchLogView" class="batch-log hidden"></div>
         </div>
@@ -432,79 +439,79 @@
 
       <!-- ─── Find & Replace Word Panel ─────────────────── -->
       <section id="panelFindReplace" class="panel hidden">
-        <h2>🔤 Find &amp; Replace Word</h2>
-        <p class="hint">
-          Upload an image, say what to find and what to put in its place.
-          AI locates the word automatically — no masking needed.
+        <h2 data-i18n="fr.title">🔤 查找并替换文字</h2>
+        <p class="hint" data-i18n="fr.hint">
+          上传图片，输入要查找的文字和替换后的文字。
+          AI 会自动定位文字，无需涂抹遮罩。
         </p>
 
         <!-- Image upload -->
         <div id="frDropZone" class="fr-drop-zone">
           <div class="drop-content">
             <div class="drop-icon">⬆</div>
-            <p>Drop image here</p>
-            <p class="drop-sub">or</p>
-            <label class="btn btn-primary" for="frFileInput">Choose File</label>
+            <p data-i18n="drop.drag">将图片拖到此处</p>
+            <p class="drop-sub" data-i18n="drop.or">或</p>
+            <label class="btn btn-primary" for="frFileInput" data-i18n="drop.choose">选择图片</label>
             <input type="file" id="frFileInput" accept="image/*" style="display:none">
-            <p class="drop-hint">PNG · JPG · WEBP · BMP · TIFF</p>
+            <p class="drop-hint" data-i18n="fr.drop_hint">PNG · JPG · WEBP · BMP · TIFF</p>
           </div>
         </div>
 
         <div id="frPreviewWrap" class="fr-preview-wrap hidden">
           <div class="fr-preview-header">
             <span id="frFileName" class="fr-filename"></span>
-            <button class="btn btn-sm" onclick="frReset()">✕ Change image</button>
+            <button class="btn btn-sm" onclick="frReset()" data-i18n="fr.change">✕ 更换图片</button>
           </div>
-          <img id="frPreview" class="fr-preview-img" alt="preview">
+          <img id="frPreview" class="fr-preview-img" data-i18n-alt="fr.preview_alt" alt="预览">
         </div>
 
         <!-- Find / Replace pairs -->
         <div class="field mt-sm">
-          <label>Find → Replace pairs</label>
+          <label data-i18n="fr.pairs">查找 → 替换 对照</label>
           <div id="frPairList" class="fr-pair-list"></div>
-          <button class="btn btn-sm mt-sm" onclick="frAddPair()">＋ Add another pair</button>
+          <button class="btn btn-sm mt-sm" onclick="frAddPair()" data-i18n="fr.add_pair">＋ 添加一组</button>
         </div>
 
         <!-- Options row -->
         <div class="two-col mt-sm">
           <div class="field">
-            <label>Inpaint model</label>
+            <label data-i18n="fr.model">修复模型</label>
             <select id="frModel">
-              <option value="mat">MAT — documents (default)</option>
-              <option value="lama">LaMa — fast &amp; seamless</option>
-              <option value="zits">ZITS — fine detail</option>
+              <option value="mat" data-i18n="model.mat_doc">MAT — 文档（默认）</option>
+              <option value="lama" data-i18n="model.lama_fast">LaMa — 快速且自然</option>
+              <option value="zits" data-i18n="model.zits">ZITS — 精细细节</option>
             </select>
           </div>
           <div class="field">
-            <label>Font override <span class="hint-chip">optional</span></label>
-            <input type="text" id="frFont" placeholder="e.g. Arial">
+            <label><span data-i18n="fr.font">指定字体</span> <span class="hint-chip" data-i18n="batch.optional">可选</span></label>
+            <input type="text" id="frFont" data-i18n-placeholder="fr.font_ph" placeholder="例如 Arial">
           </div>
         </div>
         <div class="field">
           <label class="checkbox-label">
             <input type="checkbox" id="frAutoRotate" checked>
-            Auto-straighten rotated / skewed images
+            <span data-i18n="fr.autorotate">自动校正旋转 / 倾斜的图片</span>
           </label>
         </div>
 
         <!-- Run button -->
-        <button class="btn btn-success full-width mt-sm" id="btnRunFR" onclick="runFindReplace()">
-          🔤 Find &amp; Replace
+        <button class="btn btn-success full-width mt-sm" id="btnRunFR" onclick="runFindReplace()" data-i18n="fr.run">
+          🔤 开始查找替换
         </button>
 
         <!-- Result -->
         <div id="frResult" class="fr-result hidden">
           <div class="fr-result-header">
-            <span class="fr-result-title">Result</span>
+            <span class="fr-result-title" data-i18n="fr.result_title">处理结果</span>
           </div>
-          <img id="frResultImg" class="fr-result-img" alt="result">
+          <img id="frResultImg" class="fr-result-img" data-i18n-alt="fr.result_alt" alt="结果">
           <div id="frSummary" class="fr-summary"></div>
           <a id="frDownloadBtn" class="btn btn-primary full-width mt-sm"
-             download="word_replaced.png" target="_blank">
-            ⬇ Download Result
+             download="word_replaced.png" target="_blank" data-i18n="fr.download">
+            ⬇ 下载结果
           </a>
-          <button class="btn btn-secondary full-width mt-sm" onclick="frStartOver()">
-            🔄 Replace in Another Image
+          <button class="btn btn-secondary full-width mt-sm" onclick="frStartOver()" data-i18n="fr.again">
+            🔄 换一张图片继续替换
           </button>
         </div>
       </section>
@@ -517,34 +524,34 @@
     <div class="modal-card">
       <div class="modal-header">
         <span class="modal-icon">✏️</span>
-        <h3>What should the new text say?</h3>
+        <h3 data-i18n="modal.title">新文字要写什么？</h3>
       </div>
       <div class="modal-body">
-        <p class="modal-hint">
-          The original text was detected by AI vision. Type the <strong>replacement text</strong> below.
-          It will be placed inside the masked area in the same font &amp; color, auto-fitted to the size.
+        <p class="modal-hint" data-i18n-html="modal.hint_html">
+          原始文字已由 AI 视觉识别。请在下方输入<strong>替换文字</strong>，
+          它会以相同的字体和颜色自动适配并填入遮罩区域。
         </p>
 
         <div class="field">
-          <label>Original text (detected by Groq OCR)</label>
+          <label data-i18n="modal.orig_label">原始文字（Groq OCR 识别）</label>
           <div id="modalOriginalText" class="original-text-box">—</div>
         </div>
 
         <div class="field">
-          <label>New text to place in masked area</label>
+          <label data-i18n="modal.new_label">填入遮罩区域的新文字</label>
           <textarea id="modalNewText" rows="3"
-                    placeholder="Type the corrected / replacement text…"
+                    data-i18n-placeholder="modal.new_ph" placeholder="输入修正后的文字或替换文字…"
                     autofocus></textarea>
         </div>
 
         <div id="modalSampleSummary" class="info-box" style="margin-top:8px"></div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-secondary" onclick="closeReplaceModal(false)">
-          Skip (place no text)
+        <button class="btn btn-secondary" onclick="closeReplaceModal(false)" data-i18n="modal.skip">
+          跳过（不添加文字）
         </button>
-        <button class="btn btn-success" id="modalPlaceBtn" onclick="confirmReplaceText()">
-          ✨ Place Text in Masked Area
+        <button class="btn btn-success" id="modalPlaceBtn" onclick="confirmReplaceText()" data-i18n="modal.place">
+          ✨ 将文字填入遮罩区域
         </button>
       </div>
     </div>
@@ -555,18 +562,17 @@
     <div class="modal-card modal-card-wide">
       <div class="modal-header">
         <span class="modal-icon">🔍</span>
-        <h3>Auto-Detected Text Regions</h3>
+        <h3 data-i18n="ar.title">自动识别到的文字区域</h3>
       </div>
       <div class="modal-body">
         <p class="modal-hint">
-          AI detected <strong id="arModalCount">0</strong> text region(s).
-          Enter replacement text for each region — or one global replacement applied to all.
+          <span data-i18n="ar.hint_before">AI 共识别到</span> <strong id="arModalCount">0</strong> <span data-i18n="ar.hint_after">处文字区域。可为每个区域分别输入替换文字，或使用全局替换应用到全部区域。</span>
         </p>
 
         <!-- Global replacement -->
         <div class="field">
-          <label>Global replacement <span class="hint-chip">applies to all regions without a custom value</span></label>
-          <input type="text" id="arGlobalText" placeholder="Enter replacement text…"
+          <label><span data-i18n="ar.global">全局替换</span> <span class="hint-chip" data-i18n="ar.global_chip">应用到所有未单独设置的区域</span></label>
+          <input type="text" id="arGlobalText" data-i18n-placeholder="ar.global_ph" placeholder="输入替换文字…"
                  oninput="arSyncGlobal(this.value)">
         </div>
 
@@ -576,31 +582,31 @@
         <!-- Inpaint model -->
         <div class="two-col" style="margin-top:12px">
           <div class="field">
-            <label>Inpaint model</label>
+            <label data-i18n="ar.model">修复模型</label>
             <select id="arModel">
-              <option value="lama">LaMa (recommended)</option>
+              <option value="lama" data-i18n="model.lama_short">LaMa（推荐）</option>
               <option value="mat">MAT</option>
               <option value="zits">ZITS</option>
             </select>
           </div>
           <div class="field">
-            <label>Font size override <span class="hint-chip">px, blank = auto</span></label>
-            <input type="number" id="arFontSize" placeholder="auto" min="6" max="300">
+            <label><span data-i18n="ar.font_size">字号覆盖</span> <span class="hint-chip" data-i18n="ar.font_size_chip">px，留空 = 自动</span></label>
+            <input type="number" id="arFontSize" data-i18n-placeholder="ar.auto" placeholder="自动" min="6" max="300">
           </div>
         </div>
         <div class="field">
-          <label>Color override <span class="hint-chip">blank = auto-detect from image</span></label>
+          <label><span data-i18n="ar.color">颜色覆盖</span> <span class="hint-chip" data-i18n="ar.color_chip">留空 = 从图片自动识别</span></label>
           <input type="color" id="arColor" value="#000000">
           <label class="checkbox-label" style="margin-top:4px">
             <input type="checkbox" id="arColorAuto" checked onchange="toggleArColorAuto(this.checked)">
-            Auto-detect color from original
+            <span data-i18n="ar.color_auto">从原图自动识别颜色</span>
           </label>
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-secondary" onclick="closeAutoReplaceModal()">Cancel</button>
-        <button class="btn btn-primary" onclick="applyAutoReplace()">
-          ✓ Apply Replacements
+        <button class="btn btn-secondary" onclick="closeAutoReplaceModal()" data-i18n="ar.cancel">取消</button>
+        <button class="btn btn-primary" onclick="applyAutoReplace()" data-i18n="ar.apply">
+          ✓ 应用替换
         </button>
       </div>
     </div>
@@ -612,9 +618,10 @@
   <!-- ── Loading overlay ────────────────────────────────── -->
   <div id="loadingOverlay" class="loading-overlay hidden">
     <div class="spinner"></div>
-    <div id="loadingMsg" class="loading-msg">Processing…</div>
+    <div id="loadingMsg" class="loading-msg" data-i18n="loading.default">处理中…</div>
   </div>
 
+  <script src="/static/js/i18n.js"></script>
   <script src="/static/js/editor.js"></script>
 </body>
 </html>

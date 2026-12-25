@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 
 import requests
+from i18n import tr
 from PIL import Image
 
 log = logging.getLogger(__name__)
@@ -107,7 +108,7 @@ class ComfyUIClient:
                     log.info("ComfyUI result saved → %s", output_path)
                     return
                 if entry.get("status", {}).get("status_str") == "error":
-                    raise RuntimeError(f"ComfyUI workflow failed: {entry}")
+                    raise RuntimeError(tr(f"ComfyUI 工作流执行失败：{entry}", f"ComfyUI workflow failed: {entry}"))
             time.sleep(2)
 
         raise TimeoutError(f"ComfyUI did not finish within {timeout}s")
@@ -176,7 +177,7 @@ class ComfyUIClient:
                 r = self._session.get(url, timeout=30)
                 r.raise_for_status()
                 return r.content
-        raise RuntimeError("No output image found in ComfyUI result.")
+        raise RuntimeError(tr("ComfyUI 返回结果中未找到输出图片。", "No output image found in ComfyUI result."))
 
     @staticmethod
     def _patch_workflow(
