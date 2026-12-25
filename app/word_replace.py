@@ -28,6 +28,7 @@ import numpy as np
 from PIL import Image
 
 from gemini_ocr import GeminiOCR
+from local_ocr import LocalOCR
 from tesseract_ocr import TesseractOCR
 from inpaint import IOPaintClient
 from font_sampler import FontSampler
@@ -43,7 +44,8 @@ def _norm(s: str) -> str:
 
 class WordReplacer:
     def __init__(self, iopaint_url: str = "http://127.0.0.1:8080"):
-        self.tesseract = TesseractOCR()     # primary: pixel-accurate on docs
+        self.local_ocr = LocalOCR()         # primary: offline RapidOCR (no key)
+        self.tesseract = TesseractOCR()     # fallback: pixel-accurate on docs
         self.gemini = GeminiOCR()           # fallback: stylised / artistic text
         self.iopaint = IOPaintClient(iopaint_url)
         self.sampler = FontSampler()
@@ -90,12 +92,36 @@ class WordReplacer:
                         x0 = min(b[0] for b in boxes); y0 = min(b[1] for b in boxes)
                         x1 = max(b[2] for b in boxes); y1 = max(b[3] for b in boxes)
                         return [[x0, y0, x1, y1]]
+
+        # Consecutive tokens joined WITHOUT spaces: handles CJK text (split
+        # into per-character tokens) and OCR that broke one word into pieces.
+        target = nf.replace(" ", "")
+        if target:
+            ws = sorted(words, key=lambda w: (w["bbox"][1], w["bbox"][0]))
+            for i in range(len(ws)):
+                acc, boxes = "", []
+                y0i, y1i = ws[i]["bbox"][1], ws[i]["bbox"][3]
+                hi = max(1, y1i - y0i)
+                for j in range(i, min(i + 16, len(ws))):
+                    b = ws[j]["bbox"]
+                    # tokens must sit on the same line (vertical overlap ≥ 50%)
+                    ov = min(y1i, b[3]) - max(y0i, b[1])
+                    if ov < 0.5 * hi:
+                        break
+                    acc += _norm(ws[j]["text"]).replace(" ", "")
+                    boxes.append(b)
+                    if acc == target:
+                        x0 = min(bb[0] for bb in boxes); y0 = min(bb[1] for bb in boxes)
+                        x1 = max(bb[2] for bb in boxes); y1 = max(bb[3] for bb in boxes)
+                        return [[x0, y0, x1, y1]]
+                    if len(acc) >= len(target):
+                        break
         return []
 
     # ── bbox refinement → tight box + stroke mask ──────────────────────────
     @staticmethod
     def _refine(img: np.ndarray, box: List[int],
-                precise: bool = False) -> Tuple[List[int], np.ndarray]:
+                precise: bool = False, snap: bool = False) -> Tuple[List[int], np.ndarray]:
         """
         Find the real text ink inside an OCR box and return
         (tight_bbox, full_image_mask) — the mask is the dilated text strokes
@@ -109,6 +135,17 @@ class WordReplacer:
         """
         H, W = img.shape[:2]
         x0, y0, x1, y1 = box
+
+        if precise and not snap:
+            # Local OCR word boxes are already tight around the word; trust
+            # them directly and only build a stroke-level mask inside. (The
+            # ink-snapping below can bleed into nearby artwork on busy images.)
+            tight = [x0, y0, x1, y1]
+            from mask_utils import refine_box_to_mask
+            mask = refine_box_to_mask(img, tight, dilate=2)
+            if not mask.any():          # safety fallback
+                mask[max(0, y0):min(H, y1), max(0, x0):min(W, x1)] = 255
+            return tight, mask
 
         if precise:
             # Tesseract gives an accurate location but sometimes UNDER-boxes
@@ -144,10 +181,13 @@ class WordReplacer:
                 iy0, iy1 = wy0 + ty0, wy0 + ty1
             else:
                 ix0, iy0, ix1, iy1 = x0, y0, x1, y1
-            pad = 3
-            mask[max(0, iy0 - pad):min(H, iy1 + pad),
-                 max(0, ix0 - pad):min(W, ix1 + pad)] = 255
-            return [ix0, iy0, ix1 + 1, iy1 + 1], mask
+            tight = [ix0, iy0, ix1 + 1, iy1 + 1]
+            from mask_utils import refine_box_to_mask
+            mask = refine_box_to_mask(img, tight, dilate=2)
+            if not mask.any():          # safety fallback
+                mask[max(0, iy0 - 3):min(H, iy1 + 3),
+                     max(0, ix0 - 3):min(W, ix1 + 3)] = 255
+            return tight, mask
 
         bw, bh = x1 - x0, y1 - y0
         px = int(bw * 0.20) + 4
@@ -278,6 +318,13 @@ class WordReplacer:
         # 1. OCR — Tesseract first (pixel-accurate on printed/document text).
         #    Gemini is only used as a fallback for words Tesseract can't read
         #    (stylised / artistic text), so we don't even call it unless needed.
+        local_words: List[Dict] = []
+        if self.local_ocr.available():
+            try:
+                local_words = self.local_ocr.detect_words(src)
+            except Exception as e:
+                log.warning("Local OCR failed: %s", e)
+
         tess_words: List[Dict] = []
         if self.tesseract.available():
             try:
@@ -292,8 +339,11 @@ class WordReplacer:
         gem_words: Optional[List[Dict]] = None     # lazy-loaded
         used_src = {}
         for find, repl in replacements.items():
-            boxes = self._match_targets(tess_words, find)
-            ocr_src = "tesseract"
+            boxes = self._match_targets(local_words, find)
+            ocr_src = "local"
+            if not boxes:
+                boxes = self._match_targets(tess_words, find)
+                ocr_src = "tesseract"
             if not boxes:
                 # Fall back to Gemini for this word (load OCR once).
                 if gem_words is None:
@@ -310,13 +360,18 @@ class WordReplacer:
                 continue
             used_src[find] = ocr_src
             for b in boxes:
-                tight, m = self._refine(img, b, precise=(ocr_src == "tesseract"))
+                tight, m = self._refine(
+                    img, b,
+                    precise=(ocr_src in ("tesseract", "local")),
+                    snap=(ocr_src == "tesseract"),
+                )
                 combined_mask |= m
                 jobs.append((find, repl, tight))
 
         if not jobs:
-            detected = [w["text"] for w in tess_words] + \
-                       [w["text"] for w in (gem_words or [])]
+            detected = ([w["text"] for w in local_words] +
+                        [w["text"] for w in tess_words] +
+                        [w["text"] for w in (gem_words or [])])
             log.warning("No target words found: %s", list(replacements))
             return {"file": str(image_path), "status": "no_match",
                     "not_found": not_found, "detected": detected}
@@ -347,12 +402,13 @@ class WordReplacer:
 
             sample = {}
             try:
-                sample = self.sampler.sample(src, rmask, work / f"s{idx}.png")
+                sample = self.sampler.sample(src, rmask, work / f"s{idx}.png",
+                                             ocr_hint=find)
             except Exception as e:
                 log.warning("sample failed for %r: %s", find, e)
 
             family = font_override or sample.get("best_family", "")
-            color = "#000000"   # always render replacement text in black
+            color = sample.get("color") or "#000000"
             bold = sample.get("bold", False) if bold_override is None else bold_override
             italic = sample.get("italic", False)
 

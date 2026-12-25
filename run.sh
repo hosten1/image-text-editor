@@ -5,6 +5,8 @@
 #
 #  Env options:
 #    IOPAINT_MODEL=mat| lama | zits | sd-inpainting   (default: mat)
+#                  or sd-local / <name>.safetensors   (local SD 1.5 checkpoint
+#                  placed in models/iopaint_cache/stable_diffusion/)
 #    IOPAINT_DEVICE=cuda|mps|cpu                      (default: auto)
 #    IOPAINT_PORT=8080
 #    PORT=5000                                        (auto-picks a free port if busy)
@@ -62,19 +64,41 @@ fi
 
 # ── Start IOPaint server ─────────────────────────────────────
 IOPAINT_PORT="${IOPAINT_PORT:-8080}"
+MODEL_CACHE="$BASE_DIR/models/iopaint_cache"
+mkdir -p "$MODEL_CACHE"
+LOCAL_SD_DIR="$MODEL_CACHE/stable_diffusion"
+
 # macOS: default to LaMa (fast, small) since MAT is very slow on CPU.
 if [ -z "${IOPAINT_MODEL:-}" ]; then
     if [ "$OS_NAME" = "Darwin" ]; then IOPAINT_MODEL="lama"; else IOPAINT_MODEL="mat"; fi
 fi
+
+# Local single-file SD checkpoint (e.g. sd-local or v1-5-pruned-emaonly.safetensors)
+IS_LOCAL_SD=0
+if [ "$IOPAINT_MODEL" = "sd-local" ]; then
+    IOPAINT_MODEL=""
+    for f in "$LOCAL_SD_DIR"/*.safetensors; do
+        [ -e "$f" ] && IOPAINT_MODEL="$(basename "$f")" && break
+    done
+    if [ -z "$IOPAINT_MODEL" ]; then
+        warn "sd-local requested but no .safetensors found in $LOCAL_SD_DIR — falling back to lama."
+        IOPAINT_MODEL="lama"
+    fi
+fi
+case "$IOPAINT_MODEL" in
+    *.safetensors|*.ckpt)
+        IS_LOCAL_SD=1
+        if [ ! -e "$LOCAL_SD_DIR/$IOPAINT_MODEL" ] && [ ! -e "$IOPAINT_MODEL" ]; then
+            warn "Local SD model '$IOPAINT_MODEL' not found in $LOCAL_SD_DIR — run setup/setup_local_sd.sh first."
+        fi
+        ;;
+esac
 
 if port_in_use "$IOPAINT_PORT"; then
     warn "Port $IOPAINT_PORT is already in use (maybe IOPaint is already running)."
 fi
 
 info "Starting IOPaint ($IOPAINT_MODEL) on port $IOPAINT_PORT..."
-
-MODEL_CACHE="$BASE_DIR/models/iopaint_cache"
-mkdir -p "$MODEL_CACHE"
 
 # shellcheck disable=SC1091
 source "$BASE_DIR/venv_iopaint/bin/activate"
@@ -116,12 +140,21 @@ fi
 
 start_iopaint() {
     local dev="$1"
+    local extra=()
+    if [ "$IS_LOCAL_SD" -eq 1 ]; then
+        # Local single-file checkpoints: never hit the network, and skip the
+        # separate NSFW checker model (we only erase/redraw text regions).
+        export HF_HUB_OFFLINE=1
+        extra+=(--disable-nsfw-checker --local-files-only)
+        info "Local SD checkpoint: $IOPAINT_MODEL (offline mode)"
+    fi
     nohup iopaint start \
         --model="$IOPAINT_MODEL" \
         --port="$IOPAINT_PORT" \
         --host="127.0.0.1" \
         --model-dir="$MODEL_CACHE" \
         --device="$dev" \
+        "${extra[@]}" \
         > "$BASE_DIR/temp/iopaint.log" 2>&1 &
     IOPAINT_PID=$!
     echo "iopaint:$IOPAINT_PID" > "$PIDS_FILE"

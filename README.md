@@ -247,9 +247,32 @@ ln -sf "$PWD/models/checkpoints/sd-v1-5-inpainting.ckpt" \
 IOPAINT_MODEL=sd-v1-5-inpainting.ckpt ./run.sh
 ```
 
-SD is **slower** than MAT/LaMa (it denoises ~40 steps per region) but rebuilds
-detailed/painted backgrounds best. It needs a GPU with enough VRAM; on CPU it's
-very slow.
+SD is **slower** than MAT/LaMa (it denoises ~25 steps per region; ~40 s per
+image on Apple Silicon MPS) but rebuilds detailed/painted backgrounds best.
+
+#### Using an existing local SD 1.5 checkpoint (offline)
+
+Already have a `.safetensors` checkpoint (e.g. from Stable Diffusion WebUI)?
+Register it with IOPaint in one step:
+
+```bash
+./setup/setup_local_sd.sh /path/to/v1-5-pruned-emaonly.safetensors
+IOPAINT_MODEL=sd-local ./run.sh
+```
+
+The script symlinks the checkpoint into `models/iopaint_cache/stable_diffusion/`
+and caches the CLIP tokenizer files (≈1.5 MB, downloaded from hf-mirror /
+huggingface) that IOPaint needs to recognise single-file SD models offline.
+The Web UI model dropdown then shows **“SD 1.5（本地模型）”** automatically.
+
+### Local OCR (no API key)
+
+Text detection / find-and-replace use **RapidOCR** (`rapidocr-onnxruntime`,
+installed with the app venv) — fully offline, ~0.1 s per image, Chinese +
+English. Groq / Gemini / Tesseract are optional fallbacks only. Masks are
+stroke-level (Otsu + local contrast), and font matching compares per-character
+glyph shapes against installed system fonts, so replacements keep the original
+typeface/size/colour.
 
 ---
 

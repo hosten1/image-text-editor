@@ -87,12 +87,12 @@ class IOPaintClient:
         model: str   = "lama",
         prompt: str  = "seamless background texture",
         negative_prompt: str = "text, watermark, letters, words",
-        sd_steps: int   = 40,
+        sd_steps: int   = 25,
         sd_guidance: float = 7.5,
         sd_seed: int    = 42,
-        sd_strength: float = 0.85,
+        sd_strength: float = 1.0,
         hd_strategy: str = "Crop",
-        timeout: int = 120,
+        timeout: int = 300,
     ):
         """
         Call IOPaint and save the result to output_path.
@@ -102,8 +102,11 @@ class IOPaintClient:
         self.ensure_model(model)
 
         # Load & encode image + mask
+        # SD 1.5 base (4-ch) is not a true inpainting UNet; a stroke-tight mask
+        # leaves ghost glyphs, so expand the mask a bit more for SD models.
+        sd_model = self._is_sd_model(model)
         img_b64  = self._to_b64(image_path)
-        mask_b64 = self._mask_to_b64(mask_path, image_path)
+        mask_b64 = self._mask_to_b64(mask_path, image_path, extra_dilate=6 if sd_model else 0)
 
         payload = {
             "image": img_b64,
@@ -161,6 +164,12 @@ class IOPaintClient:
 
     # ── Helpers ──────────────────────────────────────────────
     @staticmethod
+    def _is_sd_model(model: str) -> bool:
+        """True for Stable Diffusion style models (need prompt / steps)."""
+        m = (model or "").lower()
+        return m.startswith("sd") or m.endswith(".safetensors") or "inpainting" in m
+
+    @staticmethod
     def _to_b64(path: Path) -> str:
         """Load image → PNG bytes → base64 string."""
         img = Image.open(path).convert("RGB")
@@ -169,10 +178,11 @@ class IOPaintClient:
         return base64.b64encode(buf.getvalue()).decode()
 
     @staticmethod
-    def _mask_to_b64(mask_path: Path, ref_path: Path) -> str:
+    def _mask_to_b64(mask_path: Path, ref_path: Path, extra_dilate: int = 0) -> str:
         """
         Load mask, ensure it matches the source image dimensions,
         convert to grayscale (white = inpaint, black = keep).
+        extra_dilate > 0 grows the mask by that many pixels (for SD models).
         """
         ref  = Image.open(ref_path)
         mask = Image.open(mask_path).convert("L")
@@ -180,6 +190,15 @@ class IOPaintClient:
         if mask.size != ref.size:
             log.warning("Mask size %s != image size %s — resizing mask.", mask.size, ref.size)
             mask = mask.resize(ref.size, Image.NEAREST)
+
+        if extra_dilate > 0:
+            import cv2
+            import numpy as np
+            arr = np.array(mask)
+            k = extra_dilate * 2 + 1
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+            arr = cv2.dilate(arr, kernel, iterations=1)
+            mask = Image.fromarray(arr)
 
         buf = io.BytesIO()
         mask.save(buf, "PNG")

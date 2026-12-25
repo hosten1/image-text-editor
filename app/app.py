@@ -132,12 +132,23 @@ def index():
     return render_template("index.html")
 
 
+def _local_sd_models():
+    """Names of local single-file SD checkpoints scanned by IOPaint."""
+    cache = Path(os.getenv("MODELS_FOLDER", Path(__file__).resolve().parent.parent / "models"))
+    sd_dir = cache / "iopaint_cache" / "stable_diffusion"
+    try:
+        return sorted(p.name for p in sd_dir.glob("*.safetensors"))
+    except Exception:
+        return []
+
+
 @app.get("/health")
 def health():
     return jsonify({
         "status": "ok",
         "iopaint": iopaint.health(),
         "comfyui": comfyui.health(),
+        "sd_local": _local_sd_models(),
     })
 
 
@@ -194,6 +205,7 @@ def inpaint():
     mask_data_url = data.get("mask_data_url", "")
     model         = data.get("model", "lama")
     prompt        = data.get("prompt", "seamless background, decorative pattern")
+    neg_prompt    = data.get("negative_prompt") or "text, watermark, letters, words"
     source_type   = data.get("step", "source")
 
     if not session_id or not mask_data_url:
@@ -240,13 +252,18 @@ def inpaint():
     out_path = sess / "inpainted.png"
 
     try:
-        iopaint.inpaint(
+        inpaint_kwargs = dict(
             image_path=source_path,
             mask_path=mask_path,
             output_path=out_path,
             model=model,
             prompt=prompt,
+            negative_prompt=neg_prompt,
         )
+        for key in ("sd_steps", "sd_strength", "sd_guidance"):
+            if data.get(key) not in (None, ""):
+                inpaint_kwargs[key] = data[key]
+        iopaint.inpaint(**inpaint_kwargs)
     except Exception as e:
         log.error("IOPaint error: %s", e)
         return _err("inpaint_failed", 500, e=e)

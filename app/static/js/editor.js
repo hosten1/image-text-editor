@@ -78,7 +78,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Model select → show/hide prompt fields
   document.getElementById('modelSelect').addEventListener('change', () => {
-    const sdMode = document.getElementById('modelSelect').value === 'sd-inpainting';
+    const v = document.getElementById('modelSelect').value;
+    const sdMode = v === 'sd-inpainting' || v.endsWith('.safetensors');
     document.getElementById('promptField').style.display    = sdMode ? 'block' : 'none';
     document.getElementById('negPromptField').style.display = sdMode ? 'block' : 'none';
   });
@@ -91,6 +92,13 @@ async function checkHealth() {
     const d = await r.json();
     setDot('dotIopaint', d.iopaint === 'ok');
     setDot('dotComfy',   d.comfyui === 'ok');
+    // Reveal local SD 1.5 option only when a checkpoint is present
+    const localOpt = document.getElementById('modelSdLocal');
+    if (localOpt) {
+      const has = Array.isArray(d.sd_local) && d.sd_local.length > 0;
+      localOpt.hidden = !has;
+      if (has && d.sd_local[0]) localOpt.value = d.sd_local[0];
+    }
   } catch {
     setDot('dotIopaint', false);
     setDot('dotComfy',   false);

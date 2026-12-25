@@ -16,12 +16,15 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
 import requests
 from PIL import Image
+
+from local_ocr import LocalOCR
+from mask_utils import boxes_to_mask
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +37,9 @@ class AutoTextDetector:
     Detects text regions in images without any manual input.
     Combines classical CV (MSER + morphological) with optional Groq vision.
     """
+
+    def __init__(self):
+        self.local_ocr = LocalOCR()
 
     # ── Public API ─────────────────────────────────────────────────────────
 
@@ -62,22 +68,41 @@ class AutoTextDetector:
         img     = np.array(img_pil)
         H, W    = img.shape[:2]
 
-        # ── Stage 1: classical CV ──────────────────────────────────────────
-        # Solid-ink projection detector first — robust on textured art/photos
-        # where MSER/gradient drown in false regions. Falls back to MSER, then
-        # morphological gradient, only if it finds nothing.
-        solid_boxes = self._solid_text_detect(img, padding)
-        mser_boxes  = [] if solid_boxes else self._mser_detect(img, padding, min_area)
-        morph_boxes = []
-        if not solid_boxes and not mser_boxes:
-            morph_boxes = self._gradient_detect(img, padding)
+        # ── Stage 0: local OCR (offline, primary) ──────────────────────────
+        # RapidOCR gives accurate line boxes AND the text itself — no key.
+        ocr_boxes: List[Tuple[int, int, int, int]] = []
+        ocr_texts: List[str] = []
+        if self.local_ocr.available():
+            for ln in self.local_ocr.detect_lines(image_path):
+                x0, y0, x1, y1 = ln["bbox"]
+                px = max(2, padding // 2)
+                x0, y0 = max(0, x0 - px), max(0, y0 - px)
+                x1, y1 = min(W, x1 + px), min(H, y1 + px)
+                if x1 > x0 + 2 and y1 > y0 + 2:
+                    ocr_boxes.append((x0, y0, x1, y1))
+                    ocr_texts.append(ln["text"])
+            if ocr_boxes:
+                log.info("LocalOCR detected %d text lines", len(ocr_boxes))
 
-        cv_boxes = solid_boxes or mser_boxes or morph_boxes
-        method   = ("solid" if solid_boxes else
-                    "mser"  if mser_boxes  else
-                    "gradient" if morph_boxes else "")
+        # ── Stage 1: classical CV (fallback when OCR finds nothing) ────────
+        cv_boxes: List[Tuple[int, int, int, int]] = []
+        method = "localocr" if ocr_boxes else ""
+        if not ocr_boxes:
+            # Solid-ink projection detector first — robust on textured art/photos
+            # where MSER/gradient drown in false regions. Falls back to MSER, then
+            # morphological gradient, only if it finds nothing.
+            solid_boxes = self._solid_text_detect(img, padding)
+            mser_boxes  = [] if solid_boxes else self._mser_detect(img, padding, min_area)
+            morph_boxes = []
+            if not solid_boxes and not mser_boxes:
+                morph_boxes = self._gradient_detect(img, padding)
 
-        # ── Stage 2: Groq vision (primary OCR + verification) ─────────────
+            cv_boxes = solid_boxes or mser_boxes or morph_boxes
+            method   = ("solid" if solid_boxes else
+                        "mser"  if mser_boxes  else
+                        "gradient" if morph_boxes else "")
+
+        # ── Stage 2: Groq vision (optional; OCR text + extra regions) ──────
         groq_boxes: List[Tuple[int,int,int,int]] = []
         groq_texts: List[str] = []
         if use_groq:
@@ -86,30 +111,36 @@ class AutoTextDetector:
                 method += ("+groq" if method else "groq")
 
         # ── Choose geometry source ─────────────────────────────────────────
-        # Drop boxes that cover most of the image first, so a single bad
-        # whole-image box can't swallow good ones during the union.
-        cv_boxes = self._sanity_filter(cv_boxes, W, H)
+        ocr_boxes = self._sanity_filter(ocr_boxes, W, H)
+        cv_boxes  = self._sanity_filter(cv_boxes, W, H)
 
-        if cv_boxes:
-            # CV gave precise pixel boxes — trust them. Groq's coordinates are
-            # often imprecise, so use Groq ONLY for OCR text (mapped below),
-            # not for geometry.
-            merged = self._merge_boxes(cv_boxes, W, H, gap=10)
+        if ocr_boxes:
+            # OCR boxes are precise and carry their own text — trust them.
+            merged  = list(ocr_boxes)
+            ocr_map = {i: t for i, t in enumerate(ocr_texts[:len(merged)]) if t}
+            # Append Groq regions that OCR missed (e.g. very stylised text).
+            for gb, gt in zip(groq_boxes, groq_texts):
+                if not gt.strip():
+                    continue
+                if any(self._iou(gb, mb) > 0.25 for mb in merged):
+                    continue
+                merged.append(gb)
+                ocr_map[len(merged) - 1] = gt
+        elif cv_boxes:
+            # CV gave pixel boxes — use them, align Groq OCR text onto them.
+            merged  = self._merge_boxes(cv_boxes, W, H, gap=10)
+            merged  = self._sanity_filter(merged, W, H)
+            ocr_map = self._align_ocr(groq_boxes, groq_texts, merged)
         else:
-            # No CV detection — fall back to Groq's boxes as the geometry.
-            merged = self._merge_boxes(
+            # Nothing from OCR/CV — fall back to Groq's boxes as the geometry.
+            merged  = self._merge_boxes(
                 self._sanity_filter(groq_boxes, W, H), W, H, gap=10
             )
-        merged = self._sanity_filter(merged, W, H)
+            merged  = self._sanity_filter(merged, W, H)
+            ocr_map = self._align_ocr(groq_boxes, groq_texts, merged)
 
-        # Align OCR texts to merged boxes (best-effort: Groq texts may not
-        # line up 1-to-1 after merging, so map by largest-overlap heuristic)
-        ocr_map   = self._align_ocr(groq_boxes, groq_texts, merged)
-
-        # ── Build mask ─────────────────────────────────────────────────────
-        mask = np.zeros((H, W), dtype=np.uint8)
-        for (x0, y0, x1, y1) in merged:
-            mask[y0:y1, x0:x1] = 255
+        # ── Build mask (glyph/stroke level, not filled rectangles) ─────────
+        mask = boxes_to_mask(img, merged, dilate=2)
 
         if mask_out:
             mask_out.parent.mkdir(parents=True, exist_ok=True)
@@ -491,6 +522,18 @@ class AutoTextDetector:
             if x1 > x0 + 2 and y1 > y0 + 2:
                 result.append((x0, y0, x1, y1))
         return result
+
+    @staticmethod
+    def _iou(a: Sequence[int], b: Sequence[int]) -> float:
+        ax0, ay0, ax1, ay1 = a
+        bx0, by0, bx1, by1 = b
+        ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+        ix1, iy1 = min(ax1, bx1), min(ay1, by1)
+        if ix1 <= ix0 or iy1 <= iy0:
+            return 0.0
+        inter = (ix1 - ix0) * (iy1 - iy0)
+        union = (ax1 - ax0) * (ay1 - ay0) + (bx1 - bx0) * (by1 - by0) - inter
+        return inter / max(union, 1)
 
     # ── OCR alignment helper ────────────────────────────────────────────────
 
