@@ -111,13 +111,17 @@ class AutoTextDetector:
                 method += ("+groq" if method else "groq")
 
         # ── Choose geometry source ─────────────────────────────────────────
-        ocr_boxes = self._sanity_filter(ocr_boxes, W, H)
+        # Filter OCR boxes and their texts together so labels never shift.
+        ocr_pairs = [(b, t) for b, t in zip(ocr_boxes, ocr_texts)
+                     if self._box_ok(b, W, H)]
+        ocr_boxes = [b for b, _ in ocr_pairs]
+        ocr_texts = [t for _, t in ocr_pairs]
         cv_boxes  = self._sanity_filter(cv_boxes, W, H)
 
         if ocr_boxes:
             # OCR boxes are precise and carry their own text — trust them.
             merged  = list(ocr_boxes)
-            ocr_map = {i: t for i, t in enumerate(ocr_texts[:len(merged)]) if t}
+            ocr_map = {i: t for i, t in enumerate(ocr_texts) if t}
             # Append Groq regions that OCR missed (e.g. very stylised text).
             for gb, gt in zip(groq_boxes, groq_texts):
                 if not gt.strip():
@@ -366,6 +370,19 @@ class AutoTextDetector:
     # ── Size sanity filter ─────────────────────────────────────────────────
 
     @staticmethod
+    def _box_ok(box, W: int, H: int) -> bool:
+        """Reject boxes that are clearly not a single text line/region."""
+        x0, y0, x1, y1 = box
+        bw, bh = x1 - x0, y1 - y0
+        if bw <= 0 or bh <= 0:
+            return False
+        if (bw * bh) / float(W * H) > 0.60:
+            return False
+        if bw > W * 0.92 and bh > H * 0.55:
+            return False
+        return True
+
+    @staticmethod
     def _sanity_filter(
         boxes: List[Tuple[int, int, int, int]], W: int, H: int
     ) -> List[Tuple[int, int, int, int]]:
@@ -374,18 +391,7 @@ class AutoTextDetector:
           • cover > 60% of the image area, or
           • span nearly the full width AND are very tall (whole-image grabs).
         """
-        out = []
-        for (x0, y0, x1, y1) in boxes:
-            bw, bh = x1 - x0, y1 - y0
-            if bw <= 0 or bh <= 0:
-                continue
-            area_frac = (bw * bh) / float(W * H)
-            if area_frac > 0.60:
-                continue
-            if bw > W * 0.92 and bh > H * 0.55:
-                continue
-            out.append((x0, y0, x1, y1))
-        return out
+        return [tuple(b) for b in boxes if AutoTextDetector._box_ok(b, W, H)]
 
     # ── Groq vision detection + OCR ────────────────────────────────────────
 

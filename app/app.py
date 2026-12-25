@@ -165,9 +165,16 @@ def upload():
     session_id = str(uuid.uuid4())
     dest = _session_path(session_id) / "source.png"
 
-    # Save & convert to PNG for uniform handling
-    from PIL import Image
-    img = Image.open(f.stream).convert("RGBA")
+    # Save & convert to PNG for uniform handling.
+    # Apply EXIF orientation first so canvas coords match the stored pixels
+    # (phone photos often carry a rotation tag; browsers auto-rotate <img>).
+    from PIL import Image, ImageOps
+    img = Image.open(f.stream)
+    try:
+        img = ImageOps.exif_transpose(img)
+    except Exception:
+        pass
+    img = img.convert("RGBA")
     img.save(dest, "PNG")
 
     log.info("Uploaded image → session %s (%dx%d)", session_id, img.width, img.height)

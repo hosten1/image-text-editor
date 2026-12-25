@@ -195,7 +195,9 @@ async function loadImageToCanvas(url) {
     const img = new Image();
     img.onload = () => {
       resizeCanvases(img.width, img.height);
-      ctxBase.drawImage(img, 0, 0);
+      // Canvas backing store is scaled down to fit the wrapper — draw the
+      // image scaled into it (drawImage at natural size would crop it).
+      ctxBase.drawImage(img, 0, 0, cvBase.width, cvBase.height);
       clearMask();
       res();
     };
@@ -255,6 +257,15 @@ function applyZoom() {
   document.getElementById('canvasStack').style.width  = dw+'px';
   document.getElementById('canvasStack').style.height = dh+'px';
   document.getElementById('zoomLabel').textContent = Math.round(S.scale*100)+'%';
+  // Keep detected boxes aligned with the rescaled image
+  if (typeof AD !== 'undefined' && AD.boxOverlays && AD.boxOverlays.length) {
+    AD.boxOverlays.forEach(o => {
+      o.el.style.left   = (o.x0 * S.scale) + 'px';
+      o.el.style.top    = (o.y0 * S.scale) + 'px';
+      o.el.style.width  = ((o.x1 - o.x0) * S.scale) + 'px';
+      o.el.style.height = ((o.y1 - o.y0) * S.scale) + 'px';
+    });
+  }
   reloadBase();
 }
 
