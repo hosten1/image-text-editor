@@ -47,6 +47,9 @@ const S = {
     withText:   null,
     current:    null,
   },
+  // URL currently shown on cvBase when it differs from urls.current
+  // (result vs original view toggle in workspace.js)
+  viewUrl: null,
 
   // Save
   downloadUrl:  null,
@@ -217,6 +220,7 @@ async function loadImageToCanvas(url) {
       // Canvas backing store is scaled down to fit the wrapper — draw the
       // image scaled into it (drawImage at natural size would crop it).
       ctxBase.drawImage(img, 0, 0, cvBase.width, cvBase.height);
+      S.viewUrl = url;
       clearMask();
       res();
     };
@@ -288,11 +292,18 @@ function applyZoom() {
   reloadBase();
 }
 
+let _reloadBaseSeq = 0;
 async function reloadBase() {
-  if (!S.urls.current) return;
+  const url = S.viewUrl || S.urls.current;
+  if (!url) return;
+  const seq = ++_reloadBaseSeq;
   const img = new Image();
-  img.onload = () => ctxBase.drawImage(img, 0, 0, cvBase.width, cvBase.height);
-  img.src = S.urls.current + '?t=' + Date.now();
+  img.onload = () => {
+    // Ignore stale loads when the user toggles result/original rapidly.
+    if (seq !== _reloadBaseSeq) return;
+    ctxBase.drawImage(img, 0, 0, cvBase.width, cvBase.height);
+  };
+  img.src = url + '?t=' + Date.now();
 }
 
 // ── Mask tool setup ──────────────────────────────────────────
@@ -1201,6 +1212,7 @@ function showComparison(which) {
   const url = urlMap[which];
   if (url) {
     S.urls.current = url;
+    S.viewUrl = url;
     reloadBase();
   }
 }
@@ -1211,6 +1223,7 @@ function startOver() {
   S.currentStep = 1;
   S.inpaintDone = false;
   S.urls        = { source: null, inpainted: null, withText: null, current: null };
+  S.viewUrl     = null;
   S.sample      = null;
   S.sampleUrl   = null;
   S._sampleApplied = false;

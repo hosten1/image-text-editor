@@ -242,7 +242,14 @@
 
       <!-- Bottom floating bar -->
       <div id="zoomControls" class="ws-bottombar hidden">
-        <button class="pill-btn" id="btnCompare" onclick="toggleCompare()" data-i18n="ws.compare">对比</button>
+        <div class="ws-view-switch" id="viewSwitch">
+          <button class="pill-btn view-btn active" id="btnViewResult" onclick="setViewMode('result')"
+                  data-i18n="ws.view_result" data-i18n-title="ws.view_result_tip"
+                  title="查看替换后的整体效果" aria-pressed="true">👁 预览替换效果</button>
+          <button class="pill-btn view-btn" id="btnViewOriginal" onclick="setViewMode('original')"
+                  data-i18n="ws.view_original" data-i18n-title="ws.view_original_tip"
+                  title="查看替换前的原图文字" aria-pressed="false">🖼 显示原文字</button>
+        </div>
         <div class="ws-bottombar-right">
           <span id="imageInfo" class="ws-img-info hidden"></span>
           <button class="pill-btn" onclick="zoom(-0.1)" data-i18n-title="zoom.out" title="缩小">−</button>

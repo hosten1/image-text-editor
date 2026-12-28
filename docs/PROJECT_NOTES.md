@@ -351,3 +351,40 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 - `tests/test_font_state.py` 新增 6 项（共 71 passed）：`test_paper_fill_removes_ink_on_flat_paper`、`test_paper_fill_rejects_textured_photo`、`test_strip_box_frame_removes_frame_keeps_glyphs`、`test_strip_box_frame_keeps_plain_text_untouched`、`test_add_text_auto_fit_does_not_grow_beyond_requested_size`（+ 原 66 项）。
 - 改动文件：`app/mask_utils.py`（纸面填充）、`app/font_sampler.py`（新 _match_fonts / _strip_box_frame / _family_is_serif / 删死代码）、`app/app.py`（replace-region 纸面填充优先）、`app/text_overlay.py`（auto-fit 上限）、`app/static/js/workspace.js`（预览 auto-fit 上限）、`tests/test_font_state.py`。
 - 未改：`/api/inpaint`、`/api/auto-replace`、`/api/batch/process`、`word_replace.py` 仍全部走 IOPaint（后续可按同样思路接纸面填充）。
+
+---
+
+## 11. 替换后的两种查看模式（预览替换效果 / 显示原文字）
+
+### 11.1 需求与旧实现缺陷
+- 需求：替换文字后，界面要能一键在「预览替换后的整体效果」与「显示原来的文字（原图）」之间切换，方便肉眼核对替换得好不好。
+- 旧实现是底栏一个 `#btnCompare`「对比」按钮 + `workspace.js: toggleCompare()`，存在三个问题：
+  1. 切换时把 `S.urls.current` 改成 `S.urls.source`，污染了后续 `applyReplace()` 压栈的 undo 快照（会把原图当成“替换前”存进去）以及连续替换的 source 语义；
+  2. 每次切换都重走 `reloadBase()` 加载整图，没有状态区分；
+  3. 只有“对比”一个语义模糊的开关，且未替换前也能点，用户看不出“预览结果”与“原文字”是两个明确功能。
+
+### 11.2 新实现
+- `app/templates/index.html` 底栏 `#zoomControls`：把 `#btnCompare` 换成按钮组 `#viewSwitch`：
+  - `#btnViewResult` 「👁 预览替换效果」→ `setViewMode('result')`
+  - `#btnViewOriginal` 「🖼 显示原文字」→ `setViewMode('original')`
+- `app/static/js/workspace.js`：
+  - 新增状态 `WS.viewMode: 'result' | 'original'`（保留 `WS.compare` 作兼容镜像）。
+  - `_hasReplacement()`（`S.urls.withText` 存在或存在 `status==='applied'` 的 region）、`_viewUrl()`（original → `S.urls.source`；result → `S.urls.withText || S.urls.current || S.urls.source`）。
+  - `_syncViewButtons()`：按钮 active / `aria-pressed` / disabled 同步；无替换结果时「显示原文字」禁用并弹 `ws.no_replacement`。
+  - `_applyViewMode()`：写 `S.viewUrl = _viewUrl()`，仅在 URL 变化时调 `reloadBase()`；original 时 `_hideOverlays(true)` 隐藏识别框、`renderPreview()` 清空 `cvText` 实时预览层；result 时恢复。
+  - `setViewMode(mode)`（新导出）；`toggleCompare()` 保留为兼容包装，改为 `setViewMode` 取反。
+  - **绝不改写 `S.urls.current`**：切换只改 `S.viewUrl`，undo 快照、连续 replace 的 `source:'current'` 语义不受影响。
+  - `applyReplace()` / `_applyNewTextBox()` / `undoStep()`（两条分支）成功后统一 `WS.viewMode = 'result'` 再 `_applyViewMode()`；编辑属性（`onPropInput`/`setWeight`/`toggleFmt`/`setAlign`/`chooseMatchFont`）、`selectRegion()`、`startAddTextBox()` 都先 `_ensureResultView()` 自动回到结果视图（在 original 下编辑样式能立刻看到实时预览）。
+  - `_drawOverlays()` 末尾：若当前是 original 视图则重新隐藏新画的框。
+  - `onSessionReady` / `onSessionReset` 重置 `viewMode` 与 `S.viewUrl`，并 `_syncViewButtons()`；`refreshI18n()` 改为 `_syncViewButtons()`（按钮文案走 `data-i18n`）。
+- `app/static/js/editor.js`：
+  - `S.viewUrl` 新字段（默认 null），`loadImageToCanvas(url)` 成功后写 `S.viewUrl = url`；`reloadBase()` 改为读 `S.viewUrl || S.urls.current`，并加 `_reloadBaseSeq` 序号防快速切换时旧图晚到覆盖新图。
+  - `startOver()` 清空 `S.viewUrl`；旧 `showComparison()` 同步写 `S.viewUrl = url`。
+  - `applyZoom()` / `zoomFit()` / `resizeCanvases` 都走 `reloadBase()`，因此缩放 / 适应窗口 / 改变窗口大小后仍保持当前查看模式。
+- `app/static/js/i18n.js`：新增 zh/en 键 `ws.view_result`、`ws.view_original`、`ws.view_result_tip`、`ws.view_original_tip`、`ws.no_replacement`（复用已有 `ws.original`/`ws.edited` 不在按钮上）。
+- `app/static/css/style.css`：新增 `.pill-btn.active`、`.pill-btn.active:hover`、`.pill-btn:disabled`、`.ws-view-switch` 布局。
+
+### 11.3 验证
+- `node --check` 三个 JS 通过；`pytest` 71 passed（后端未改）。
+- 无头 DOM 模拟脚本（`/tmp/test_view_toggle.js`，未入库）验证 12 项：初始 result、切 original（按钮 active 正确、`S.urls.current` 不变、`S.viewUrl` 指向 source、`reloadBase` 只调一次、`WS.compare` 镜像）、切回 result、original 下编辑样式自动回 result、`toggleCompare` 兼容、未替换时拒绝切 original 并 toast、reset 清 `viewUrl` 且禁用原文字按钮 → 全部通过。
+- Flask `test_client`：`GET /` 200 且包含两个新按钮与文案；三个静态资源 200。

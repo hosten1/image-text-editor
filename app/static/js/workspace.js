@@ -27,7 +27,8 @@
     fonts:        null,        // cached font list
     pendingBox:   null,        // box waiting for a mask (manual mask mode)
     undoStack:    [],          // [{ url, regions }]
-    compare:      false,
+    compare:      false,       // legacy flag (kept for compatibility; use viewMode)
+    viewMode:     'result',    // 'result' (replaced image) | 'original' (source image)
     busy:         false,
     addMode:      false,       // waiting for the user to drag a new text box
     _inited:      false,
@@ -173,7 +174,7 @@
       show(replacePane);
       if (cvMask) cvMask.style.pointerEvents = 'none';
       if (cvText) cvText.style.pointerEvents = 'none';
-      _hideOverlays(false);
+      _hideOverlays(WS.viewMode === 'original');
       S.currentStep = 1;
       _refreshList();
     } else if (mode === 'mask') {
@@ -315,6 +316,8 @@
       stack.appendChild(el);
       WS.overlayEls.set(rg.id, el);
     });
+    // Boxes are hidden in the "original text" view so the real text is clear.
+    if (WS.viewMode === 'original') _hideOverlays(true);
   }
 
   // Keep boxes aligned when zooming
@@ -334,6 +337,7 @@
   async function selectRegion(id) {
     const rg = WS.regions.find(r => r.id === id);
     if (!rg) return;
+    _ensureResultView();
     WS.selectedId = id;
 
     WS.overlayEls.forEach((el, k) => el.classList.toggle('selected', k === id));
@@ -412,6 +416,8 @@
         WS.props.x = rg.box[0];
         WS.props.y = rg.box[1];
         showPropEditor(rg);
+        renderPreview();
+      } else if (WS.viewMode === 'result') {
         renderPreview();
       }
     } catch (err) {
@@ -595,6 +601,7 @@
   // ── Property mutation ────────────────────────────────────
   function onPropInput(field, value) {
     if (!WS.props) WS.props = Object.assign({}, DEFAULT_STYLE);
+    _ensureResultView();
     const p = WS.props;
     switch (field) {
       case 'text': {
@@ -629,6 +636,7 @@
 
   function setWeight(w) {
     if (!WS.props) return;
+    _ensureResultView();
     WS.props.weight = +w;
     // keep italic etc. untouched
     syncPropsToUI();
@@ -637,6 +645,7 @@
 
   function toggleFmt(which) {
     if (!WS.props) return;
+    _ensureResultView();
     if (which === 'bold') {
       WS.props.weight = (parseInt(WS.props.weight, 10) || 400) >= 600 ? 400 : 700;
     } else {
@@ -648,6 +657,7 @@
 
   function setAlign(a) {
     if (!WS.props) return;
+    _ensureResultView();
     WS.props.align = a;
     syncPropsToUI();
     renderPreview();
@@ -655,6 +665,7 @@
 
   function chooseMatchFont(family) {
     if (!WS.props) return;
+    _ensureResultView();
     WS.props.font_family = family;
     syncPropsToUI();
     renderPreview();
@@ -710,6 +721,13 @@
     const txtEl = $('propText');
     const text = txtEl ? txtEl.value : '';
     ctxText.clearRect(0, 0, cvText.width, cvText.height);
+    // While looking at the original image the live preview text is hidden
+    // so the user sees the real pre-replacement text undisturbed.
+    if (WS.viewMode === 'original' && !WS.addMode) {
+      const cur0 = $('textCursor');
+      if (cur0) cur0.classList.add('hidden');
+      return;
+    }
     if (!text) {
       const cur = $('textCursor');
       if (cur) cur.classList.add('hidden');
@@ -875,7 +893,7 @@
   // ═════════════════════════════════════════════════════════
   //  Apply replacement (single selected region)
   // ═════════════════════════════════════════════════════════
-  async function applyReplace() {
+  async   function applyReplace() {
     if (!S.sessionId) { toast(t('msg.upload_first'), 'error'); return; }
     if (WS.busy) return;
 
@@ -941,11 +959,13 @@
       rg.applied = d.applied || null;
       rg.box     = rg.box.slice();
 
+      WS.viewMode = 'result';
+      WS.compare = false;
       await loadImageToCanvas(d.image_url);
       showCanvasStack();
       _drawOverlays();
       _refreshList();
-      renderPreview();
+      _applyViewMode();
       toast(t('ws.replaced_ok'), 'success');
     } catch (err) {
       toast(err.message, 'error');
@@ -1019,11 +1039,13 @@
       WS.selectedId = region.id;
       WS.pendingBox = null;
 
+      WS.viewMode = 'result';
+      WS.compare = false;
       await loadImageToCanvas(d.image_url);
       showCanvasStack();
       _drawOverlays();
       _refreshList();
-      renderPreview();
+      _applyViewMode();
       toast(t('ws.replaced_ok'), 'success');
     } catch (err) {
       toast(err.message, 'error');
@@ -1041,6 +1063,7 @@
   // ═════════════════════════════════════════════════════════
   function startAddTextBox() {
     if (!S.sessionId) { toast(t('msg.upload_first'), 'error'); return; }
+    _ensureResultView();
     // Deselect current region; the user drags a fresh box on the canvas.
     WS.selectedId = null;
     WS.addMode = true;
@@ -1243,10 +1266,13 @@
         S.urls.inpainted = null;
         S.inpaintDone = false;
         WS.regions.forEach(rg => { rg.status = 'idle'; rg.applied = null; });
+        WS.viewMode = 'result';
+        WS.compare = false;
         await loadImageToCanvas(d.image_url);
         showCanvasStack();
         _drawOverlays();
         _refreshList();
+        _applyViewMode();
         toast(t('ws.undo_done'), 'success');
       } catch (err) {
         toast(err.message, 'error');
@@ -1262,29 +1288,96 @@
       S.urls.withText = snap.url;
       if (Array.isArray(snap.regions)) WS.regions = snap.regions;
       WS.selectedId = null;
+      WS.viewMode = 'result';
+      WS.compare = false;
       await loadImageToCanvas(snap.url);
       showCanvasStack();
       _drawOverlays();
       _refreshList();
       syncPropsToUI();
-      renderPreview();
+      _applyViewMode();
       toast(t('ws.undo_done'), 'success');
     }
   }
 
-  function toggleCompare() {
-    if (!S.sessionId || !S.urls.source) return;
-    WS.compare = !WS.compare;
-    const btn = $('btnCompare');
-    if (btn) {
-      btn.classList.toggle('active', WS.compare);
-      btn.textContent = WS.compare ? t('ws.edited') : t('ws.compare');
+  // ═════════════════════════════════════════════════════════
+  //  Result / original view toggle
+  //  (view-only: never mutates S.urls.current so undo snapshots and
+  //   consecutive replacements stay intact)
+  // ═════════════════════════════════════════════════════════
+  function _hasReplacement() {
+    return !!(S.urls.withText) || WS.regions.some(r => r.status === 'applied');
+  }
+
+  // Image that should be visible on cvBase for the current view mode.
+  function _viewUrl() {
+    if (WS.viewMode === 'original') return S.urls.source || S.urls.current || null;
+    return S.urls.withText || S.urls.current || S.urls.source || null;
+  }
+
+  function _syncViewButtons() {
+    const res = $('btnViewResult');
+    const org = $('btnViewOriginal');
+    const hasSession = !!S.sessionId;
+    const replaced = _hasReplacement();
+    if (WS.viewMode === 'original' && (!hasSession || !S.urls.source || !replaced)) {
+      WS.viewMode = 'result';
     }
-    const url = WS.compare ? S.urls.source : (S.urls.withText || S.urls.current || S.urls.source);
-    if (url) {
-      S.urls.current = url;
+    if (res) {
+      const on = WS.viewMode !== 'original';
+      res.classList.toggle('active', on);
+      res.setAttribute('aria-pressed', on ? 'true' : 'false');
+      res.disabled = !hasSession;
+    }
+    if (org) {
+      const on = WS.viewMode === 'original';
+      org.classList.toggle('active', on);
+      org.setAttribute('aria-pressed', on ? 'true' : 'false');
+      org.disabled = !hasSession || !S.urls.source || !replaced;
+    }
+  }
+
+  // Redraw cvBase for the current view mode + update preview/overlays.
+  // editor.js reloadBase()/applyZoom()/zoomFit() read S.viewUrl so the
+  // chosen view survives zooming and window resizes.
+  function _applyViewMode() {
+    WS.compare = WS.viewMode === 'original';
+    _syncViewButtons();
+    const prev = S.viewUrl;
+    const url = _viewUrl();
+    S.viewUrl = url;
+    // Only reload the bitmap when the displayed image actually changes.
+    if (url && url !== prev && typeof reloadBase === 'function') {
       reloadBase();
     }
+    _hideOverlays(WS.viewMode === 'original');
+    renderPreview();
+  }
+
+  // Any edit to the style/text implicitly goes back to the result view so
+  // the live preview is visible again.
+  function _ensureResultView() {
+    if (WS.viewMode !== 'original') return;
+    WS.viewMode = 'result';
+    _applyViewMode();
+  }
+
+  function setViewMode(mode) {
+    if (!S.sessionId || !S.urls.source) return;
+    const next = mode === 'original' ? 'original' : 'result';
+    if (next === 'original' && !_hasReplacement()) {
+      // Nothing replaced yet: the original is all there is to show.
+      toast(t('ws.no_replacement'), '');
+      return;
+    }
+    if (WS.viewMode === next) return;
+    WS.viewMode = next;
+    _applyViewMode();
+  }
+
+  // Legacy name kept for compatibility: toggles result <-> original.
+  function toggleCompare() {
+    setViewMode(WS.viewMode === 'original' ? 'result' : 'original');
   }
 
   async function saveImage() {
@@ -1327,7 +1420,9 @@
     WS.pendingBox = null;
     WS.props = null;
     WS.compare = false;
+    WS.viewMode = 'result';
     WS.addMode = false;
+    S.viewUrl = d && d.image_url ? d.image_url : null;
     _clearOverlays();
     const fn = $('topFilename');
     if (fn) {
@@ -1349,6 +1444,7 @@
     // Fresh document: analyse right away so the user can click any text.
     WS.regions = [];
     _refreshList();
+    _syncViewButtons();
     detectText();
   }
 
@@ -1359,7 +1455,9 @@
     WS.pendingBox = null;
     WS.props = null;
     WS.compare = false;
+    WS.viewMode = 'result';
     WS.addMode = false;
+    S.viewUrl = null;
     _clearOverlays();
     const fn = $('topFilename');
     if (fn) fn.textContent = t('ws.empty_list');
@@ -1367,6 +1465,7 @@
     if (dl) dl.style.display = 'none';
     showPropEmpty();
     _refreshList();
+    _syncViewButtons();
   }
 
   // Called on language switch to re-render dynamic texts
@@ -1375,10 +1474,7 @@
     syncPropsToUI();
     const lbl = $('detectBtnLabel');
     if (lbl) lbl.textContent = t('ws.detect');
-    if (WS.compare) {
-      const btn = $('btnCompare');
-      if (btn) btn.textContent = t('ws.edited');
-    }
+    _syncViewButtons();
   }
 
   // ═════════════════════════════════════════════════════════
@@ -1450,6 +1546,7 @@
     }
 
     _refreshList();
+    _syncViewButtons();
     if (onLangChange) onLangChange(refreshI18n);
   }
 
@@ -1481,6 +1578,7 @@
     applyMaskRegion,
     undoStep,
     toggleCompare,
+    setViewMode,
     saveImage,
     downloadImage,
     onSessionReady,
