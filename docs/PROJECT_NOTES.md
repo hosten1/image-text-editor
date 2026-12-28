@@ -1,7 +1,7 @@
 # 图片文字编辑器 — 项目全量操作记录（会话交接文档）
 
 > 目的：任何一个新会话读完这份文档，就能知道这个项目从哪来、本机怎么跑、已经改过什么、还剩什么待办、以及关键的设计取舍。
-> 最后更新：2026-12-25 16:52（GMT+8）
+> 最后更新：2026-12-28（GMT+8，第三轮：点选替换工作流 + 字体状态识别修复 + 体检表测试用例）
 > 仓库：`git@github.com:hosten1/image-text-editor.git`（`origin`，个人 fork）；原作者仓库为 `upstream` = `https://github.com/nikhilcherry/image-text-editor.git`
 
 ---
@@ -17,9 +17,9 @@
 | 修复引擎 | 默认 LaMa（CPU，约 3 秒/图）；本地 SD 1.5（MPS，约 40 秒/图，`IOPAINT_MODEL=sd-local ./run.sh`） |
 | OCR | 本地 RapidOCR（离线、不需要 key、约 0.1 秒/图）；Tesseract / Groq / Gemini 仅作可选回退 |
 | 界面 | 简体中文为默认，头部有“中文 / EN”实时切换，后端错误消息也双语 |
-| 测试 | `source venv_app/bin/activate && python -m pytest -q` → 38 passed |
+| 测试 | `source venv_app/bin/activate && python -m pytest -q` → 66 passed（38 基线 + 28 新增 `tests/test_font_state.py`） |
 | 本地 SD 模型 | 软链接 `models/iopaint_cache/stable_diffusion/v1-5-pruned-emaonly.safetensors` → `/Users/lym/Documents/luoyongmeng/works/stable-diffusion-webui/models/Stable-diffusion/v1-5-pruned-emaonly.safetensors` |
-| 最近提交 | `3896bb1`（画面修复）← `fc12de1`（本地 OCR / 遮罩 / 字体匹配 / SD1.5）← `8aa5da3`（macOS 适配 + 汉化 + 语言切换） |
+| 最近提交 | 本轮：点选替换工作流 + 浅色三栏工作台 + 体检表测试用例驱动的字体状态/遮罩/渲染修复（见第 9 节）；之前：`3896bb1`（画面修复）← `fc12de1`（本地 OCR / 遮罩 / 字体匹配 / SD1.5）← `8aa5da3`（macOS 适配 + 汉化 + 语言切换） |
 
 ---
 
@@ -249,3 +249,58 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 2. 改代码前先 `git status`；本项目约定：改动完成后 `pytest -q` 必须 38+ 通过，再 commit 并 `git push origin master`。
 3. 新会话开始时若需回忆细节，可查 `.workbuddy-ai/memory/2026-12-25.md`（按时间记录的每日日志）。
 4. 若用户要求继续做三个后续方向：先确认是否动 UI（方向一）、是否重构步骤（方向二）；方向三可先只增强 `FontSampler` 输出与属性面板展示，不破坏现有接口字段。
+
+
+---
+
+## 9. 第三轮改造：点选替换工作流 + 字体状态识别修复 + 体检表测试用例（2026-12-28）
+
+> 用户原话：“继续 改造 优化”；“@image#1:1798423420148.png 讲这个表格图作为 测试用例，关键信息已经隐藏”。
+> 测试图片：`tests/assets/form_health_check.png`（518×680 RGB，手机拍打印的“汉滨区第…医院健康体检表”，关键信息已马赛克隐藏；蓝灰偏色/光照渐变/低对比/10–15px 宋体细笔画/整表倾斜约 +1°（表格线右端略低）/红章与红字“所查项目未见异常”）。
+
+### 9.1 新主流程（替换旧的五步向导主入口）
+- **上传 → 自动识别（`/api/auto-detect`，本地 RapidOCR，不调用 Groq）→ 左栏文字列表 + 画布 `.bbox-overlay` 可点击框 → 点选某处 → `/api/analyze-text` 自动采样字体状态 → 右栏属性面板编辑（字体/字号/粗细/斜体/下划线/删除线/字距/行高/旋转/描边/阴影/颜色/对齐）→ `cvText` 实时预览 → 点击“替换”`/api/replace-region`（自动把所选框转笔画级遮罩 → IOPaint LaMa 修复 → 按采样样式渲染新文字）**。
+- 新文本框：`/api/add-text`（`source:"with_text"`，`fit_bbox` 自动适配）；手动涂抹模式：画布遮罩包围盒作为区域；撤销：`/api/undo-text`（删除 `with_text.png` 回退到 `inpainted.png`/`source.png`）；保存：`/api/save`。
+- 前端新增 `app/static/js/workspace.js`（WS 状态、`setMode`、`detectText`、`_drawOverlays`/`selectRegion`/`analyzeRegion`、属性面板 `showPropEditor/syncPropsToUI/onPropInput/setWeight/toggleFmt/setAlign/chooseMatchFont`、`renderPreview()`、`applyReplace()`、`_applyNewTextBox()`、手动涂抹、撤销、对比、保存/下载；导出到 window 覆盖 `editor.js` 同名函数，`editor.js` 保留旧逻辑并补 DOM 空值守卫）。`index.html` 改为浅色三栏工作台（左：`#wsReplacePane` 列表 + 模式切换；中：`#canvasWrapper/#canvasStack/#zoomControls`；右：`#wsProps` 属性面板）；`i18n.js` 新增 `ws.* / prop.* / mask.* / state.*` 键。
+- `workspace.js` 中 `applyReplace` 的 `source` 由 `'source'` 改为 `'current'`，后端 `/api/replace-region` 默认 `"current"`（优先 `with_text.png`→`inpainted.png`→`source.png`），连续替换多处不再互相覆盖。
+
+### 9.2 体检表测试暴露的问题与修复
+
+**问题 A：识别框含表格线 → 字体状态全错**
+- 现象：`FontSampler.sample` 用 mask 内 Otsu 分出的“文字像素”里混入 1px 表格线，导致 `actual_text_h` 虚高 → `font_size = ink_h × 1.25` 得到 31–33px（真实 13–20px）；`shear_angle` 报 -47°/+43° → `italic=True` 误报；`rotation` 报 ±2–4°；`_match_fonts` 无字形覆盖过滤，选到 `SFArabic/SFCamera/Apple Braille/KohinoorGujarati/Trattatello` 等无中文字形的字体。
+- 修复（`app/font_sampler.py`）：
+  - 新增 `@staticmethod _clean_text_mask(mask)`：8-连通域按 `line_kind` 判线（横线 `(hh<=3 and ww>=max(8,3*hh)) or (hh<=5 and ww>=12 and fill<=0.80 and ww>=4*hh)`，竖线对称；`fill=area/(w*h)`）；**非线状且面积 >2 的连通域 <2 个时直接原样返回**（保护单字“一”/纯线场景）；由非线连通域算行/列墨量主带（阈值 15% 峰值，间隙 ≤2 合并取最大带）；删除位于文字带外的线状连通域；保留像素 < max(12, 35% 原墨) 时回退原 mask；保持输入 dtype/数值约定（bool→bool，0/255→0/255）。
+  - 字号：`_estimate_font_size(text, ink_w, ink_h)` —— CJK 字形约占 0.90em 高、1.0em 宽；拉丁约 0.70em 高、0.56em 宽；多字符优先用宽度估计 `(w+0.10*h)/adv`，单字形取 `min(width/0.95, height/0.90)`；无 OCR 文本用 `median(h/0.88, w/0.9)`；夹在 8–400。体检表实测：姓名 15、女 19、陕西安康 17、130/90mmHg 10、58kg 11、血常规… 15、所查项目… 12、医院健康体检表 17、体检结论 13（旧值 30–33）。
+  - 斜体：`_estimate_shear_ex(mask)` 投影方差法（s∈[-0.45,0.45] step 0.015 剪切后列投影 `sum(col²)/sum(col)` 与 s≈0 基线比得 `conf`），`sample()` 中 `italic = deg>5 and conf >= (0.08 多字符 / 0.20 单字符)`，否则 `shear_deg=0`。实测：真实斜体字体（Times New Roman Italic/Georgia Italic/Arial Italic/Verdana Italic）conf 0.11–0.36、角度 11–14°；体检表全部框 conf≈0 → `italic=False`；`_estimate_shear()` 保留为兼容包装（conf<0.05 返回 0）。
+  - 旋转：`_estimate_rotation(mask, text="")` 仅对长行（墨迹宽 ≥40px 且非空字符 ≥3）估计，角度扫描 -8..8 step 0.5 用行投影平方和，要求 gain ≥ 0.35 且 |角度|≥1.5°，否则 0；约定与 overlay/canvas 一致（**正值 = 顺时针倾斜**，因为 overlay `layer.rotate(-rot)`、canvas `ctx.rotate(+rot)`）；体检表全部框 `rotation=0`。
+  - 字体覆盖过滤：`_font_coverage(path)` 用 fontTools `TTFont/TTCollection(lazy=True).getBestCmap()` 生成每 face 的 8KB BMP 位集 + 非 BMP 集合，实例级缓存（全量 370 字体约 1s，之后命中缓存）；`_face_index(path, text, bold)` 剔除不覆盖 OCR 非空白字符的字体（`LastResort` 显式排除；TTCollection 1 面及以上逐个校验），并给 TTC 选面打分（SC/GB/STSong 优先、TC/Interface 降权、regular vs bold）；`_match_fonts` 用 `ImageFont.truetype(path, size, index=face_idx)` 渲染；CJK 文本额外对真正中文字体 +0.08、对 Arial Unicode/NISC18030 -0.05。无 fontTools 时降级不崩（不过滤）。
+  - 体检表实测 `best_family`：姓名→Hiragino Sans GB、女→STHeiti Medium、陕西安康→STHeiti Light、血常规…→Songti、所查项目…→Songti、医院健康体检表→STHeiti Medium、体检结论→STHeiti Medium；`130/90mmllg`/`58kg` 仍为拉丁字体 SFNS/AppleMyungjo（字体形状接近，可接受）。
+  - 其他：`sample()` 里 Otsu 阈值段简化为单次 `cv2.threshold`（删掉三个未使用变量）；`_detect_decorations` 返回 Python bool；`_pick_default_family(is_serif, text="")` 对 CJK 文本优先 `Songti/STSong/Hiragino Sans GB/STHeiti/PingFang/Arial Unicode/Noto CJK`。
+
+**问题 B：`text_overlay` 自动适配字号溢出 + 非中文字体渲染豆腐块**
+- 现象：63×25 框渲染“西安市”`_fit_size` 给出 19–20px（曾是 33px 当字体无中文时），且 `font.getbbox()` 含 ascend/descend 高度、tracking 与 `_draw_spaced` 不一致；`_find_font` 只看 family 子串，选中 `KohinoorGujarati` 等无中文字形的字体渲染成空框。
+- 修复（`app/text_overlay.py`）：
+  - `_fit_size` 改为**真实渲染墨迹 bbox 二分**（逐字符 `draw.text` + `textlength` 推进 + 固定 px `letter_spacing`，与 `_draw_spaced` 完全一致；多行按 `line_height`）；`margin=0.95` 预算。
+  - `_face_info(path)`（fontTools 读取每个 face 的 family/style/weight/italic + 8KB cmap 位集，实例级缓存 `_face_cache`）；`_face_covers(face, cps)`；`_find_font(family, bold, italic, size, text="")` 先匹配请求 family（精确优先、子串次之），再按脚本回退 `CJK_FALLBACK_FAMILIES = [Songti, STSong, Hiragino Sans GB, STHeiti Medium, STHeiti Light, PingFang SC, PingFang, Heiti SC, Arial Unicode, Noto…, Microsoft YaHei, SimSun, SimHei, WenQuanYi]` / `LATIN_FALLBACK_FAMILIES = [Arial, Helvetica, Helvetica Neue, HelveticaNeue, Liberation Sans, DejaVu Sans]`；对每个候选按 glyph 覆盖过滤、weight/slant 打分、CJK 时 SC/STSong/GB +3、TC -2、Interface -6；最终 `ImageFont.truetype(path, size, index=face_index)`。`_load_font(family, size, bold, italic, text="")` 缓存键含 text。
+  - `add_text` 在 `fit_bbox` 模式把渲染墨迹块在框内**垂直居中**（`multiline_textbbox` 取 ink_top/ink_bot，`py = box_y + (boxH-inkH)/2 - ink_top`；水平仍按 `align`，`bxw` 用框宽）。实测“西安市”渲染墨迹 59×19，位于 63×25 框内 y 154–172（框 152–177）；“男”23px。
+  - `workspace.js renderPreview()`：字体栈加 CJK 回退（`"Songti SC","Songti","STSong","Hiragino Sans GB","PingFang SC","Heiti SC","STHeiti","Microsoft YaHei","Noto Sans CJK SC",sans-serif`），两处 `ctxText.font` 统一走 `fontStack(p.font_family)`。
+
+**问题 C：`mask_utils.refine_box_to_mask` 旧版退化整矩形**（上一轮已改，此处补记）
+- 改为双极性局部背景归一（形态学闭/开估计纸张背景 + 高斯）→ 各自 Otsu → 在原始灰度上校验（墨迹中位 vs 背景中位差 ≥22、p85-p15 ≤95、墨迹/背景像素各 ≥15）→ 通过者按“墨迹为少数类”排序取最优 → 连通域面积 ≥3 去噪（不再用 2×2 开运算，保 1px 细笔画）→ 覆盖度不在 [0.015, 0.88] 或无可靠极性时回退填充矩形。体检表 12 个框 dil=0 frac 0.11–0.25、dil=2 0.53–0.80。合成白字/黑字极性、空白区回落矩形、单字保护均有测试。
+
+### 9.3 端到端验证（体检表）
+- `tests/assets/form_health_check.png` → 上传 → `/api/auto-detect`（40 框）→ `/api/analyze-text`（陕西安康 size 17 / italic False / rotation 0 / STHeiti Light；女 19 / STHeiti Medium；结论 12 / Songti）→ 连续 `/api/replace-region`：**女→男**（STHeiti Medium，23px，位置/颜色/底纹融合良好）、**陕西安康→西安市**（STHeiti Light，20px，墨迹 59×19 居中于框内）、**所查项目来见异常→所查项目未见异常**（Songti 12px，红章/斜盖章区域修复后仍可读，颜色偏红为采样自红章像素的 `#957e9a`，属预期采样行为）。
+- 仍存在的已知限制：RapidOCR 把 `130/90mmHg` 认成 `130/90mmllg`、`所查项目未见异常` 认成 `来见异常`（OCR 模型精度，不在本轮范围）；红章区域遮罩会连带盖掉部分红字，inpaint 后颜色变浅。
+
+### 9.4 新增测试 `tests/test_font_state.py`（28 项，全量 66 passed）
+- `mask_utils`：暗字/亮字极性、间隙保持笔画级、均匀区域回落矩形、细笔画保留。
+- `FontSampler._clean_text_mask`：单字“一”不动、横线/竖线剔除、bool dtype 保持、微小 mask 不变。
+- `_estimate_font_size`：CJK 宽度法、拉丁宽度法、空文本兜底。
+- `_estimate_shear_ex/_estimate_shear`：正体低 conf→0、斜体（shear -0.22）conf≥0.08 且 >5°、小 mask 返回 0。
+- `_estimate_rotation`：短框 0、直行 0、6° 倾斜识别为负值（顺时针约定）。
+- `_estimate_weight` 阈值、`_detect_decorations` 下划线、`_face_index` 对拉丁字体返回 None/对 Songti 有效、`TextOverlay._fit_size` 63×25 框“西安市”8–22px 且墨迹不超框、letter_spacing 增大时 size 不增、`_load_font` 对 KohinoorGujarati+中文回退到可渲染字形、`add_text` auto-fit 墨迹落在框内、体检表资产回归（掩码非矩形、size 10–22、italic False、rotation≈0、matches 含中文候选）。
+
+### 9.5 交接要点（本轮未提交前先看这里）
+- 改动文件：`app/mask_utils.py`、`app/font_sampler.py`、`app/text_overlay.py`、`app/app.py`、`app/inpaint.py`、`app/static/css/style.css`、`app/static/js/editor.js`、`app/static/js/i18n.js`、`app/static/js/workspace.js`(新)、`app/templates/index.html`、`tests/test_font_state.py`(新)、`tests/assets/form_health_check.png`(新测试用例)。
+- 约定：改完 `node --check app/static/js/editor.js app/static/js/workspace.js app/static/js/i18n.js`；`source venv_app/bin/activate && python -m pytest -q`（66 passed 基线）；`git commit` 并 `git push origin master`。
+- 注意：`tests/test_font_state.py` 里 `tmp_path` 在本机 pytest 环境会触发沙箱目录 mkdir 冲突，已改用 `tempfile.mkdtemp`；新增测试不要用 pytest 的 `tmp_path` fixture。

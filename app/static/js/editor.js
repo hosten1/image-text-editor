@@ -72,17 +72,24 @@ document.addEventListener('DOMContentLoaded', () => {
   setupMaskCanvas();
   checkHealth();
 
-  // file inputs (header + panel)
-  document.getElementById('fileInput').addEventListener('change', e => handleFileSelect(e.target.files[0]));
-  document.getElementById('fileInput2').addEventListener('change', e => handleFileSelect(e.target.files[0]));
+  // file inputs (header + hidden legacy + optional old fileInput2)
+  const fi = document.getElementById('fileInput');
+  if (fi) fi.addEventListener('change', e => handleFileSelect(e.target.files[0]));
+  const fi2 = document.getElementById('fileInput2');
+  if (fi2) fi2.addEventListener('change', e => handleFileSelect(e.target.files[0]));
 
-  // Model select → show/hide prompt fields
-  document.getElementById('modelSelect').addEventListener('change', () => {
-    const v = document.getElementById('modelSelect').value;
-    const sdMode = v === 'sd-inpainting' || v.endsWith('.safetensors');
-    document.getElementById('promptField').style.display    = sdMode ? 'block' : 'none';
-    document.getElementById('negPromptField').style.display = sdMode ? 'block' : 'none';
-  });
+  // Legacy model select (old step UI — absent in the 3-pane workspace)
+  const ms = document.getElementById('modelSelect');
+  if (ms) {
+    ms.addEventListener('change', () => {
+      const v = ms.value;
+      const sdMode = v === 'sd-inpainting' || v.endsWith('.safetensors');
+      const pf = document.getElementById('promptField');
+      const nf = document.getElementById('negPromptField');
+      if (pf) pf.style.display = sdMode ? 'block' : 'none';
+      if (nf) nf.style.display = sdMode ? 'block' : 'none';
+    });
+  }
 });
 
 // ── Health check ────────────────────────────────────────────
@@ -117,9 +124,10 @@ function goStep(n) {
   if (n > 1 && !S.sessionId)      { toast(t('msg.upload_first'), 'error'); return; }
   if (n > 3 && !S.inpaintDone)    { /* allow skipping inpaint */ }
 
-  // Hide all panels
+  // Hide all legacy panels (guarded: absent in the 3-pane workspace)
   document.querySelectorAll('.panel').forEach(p => p.classList.add('hidden'));
-  document.getElementById(`panel${n}`).classList.remove('hidden');
+  const panel = document.getElementById(`panel${n}`);
+  if (panel) panel.classList.remove('hidden');
 
   // Update step nav
   document.querySelectorAll('.step').forEach(s => {
@@ -130,9 +138,9 @@ function goStep(n) {
 
   S.currentStep = n;
 
-  // Step-specific setup
+  // Step-specific setup (legacy 5-step flow — guarded for the 3-pane UI)
   if (n === 2) activateMaskTool();
-  if (n === 4) activateTextTool();
+  if (n === 4 && document.getElementById('textInput')) activateTextTool();
   if (n !== 4) deactivateTextTool();
   if (n === 5) setupSavePanel();
 }
@@ -148,7 +156,11 @@ function setupDropZone() {
     const f = e.dataTransfer.files[0];
     if (f) handleFileSelect(f);
   });
-  dz.addEventListener('click', () => document.getElementById('fileInput').click());
+  dz.addEventListener('click', e => {
+    // The drop zone contains <label for="fileInput"> — don't open the dialog twice.
+    if (e.target.closest('label')) return;
+    document.getElementById('fileInput').click();
+  });
 }
 
 async function handleFileSelect(file) {
@@ -171,15 +183,22 @@ async function handleFileSelect(file) {
     S.urls.current = d.image_url;
 
     // Show info
-    document.getElementById('imageInfo').textContent =
-      `${file.name}  •  ${d.width} × ${d.height}px  •  ${(file.size/1024).toFixed(0)} KB`;
-    document.getElementById('imageInfo').classList.remove('hidden');
-    document.getElementById('btnStep1Next').disabled = false;
+    const info = document.getElementById('imageInfo');
+    if (info) {
+      info.textContent = `${file.name}  •  ${d.width} × ${d.height}px  •  ${(file.size/1024).toFixed(0)} KB`;
+      info.classList.remove('hidden');
+    }
+    const nextBtn = document.getElementById('btnStep1Next');
+    if (nextBtn) nextBtn.disabled = false;
 
     // Draw on canvas
     await loadImageToCanvas(d.image_url);
     showCanvasStack();
-    document.getElementById('zoomControls').classList.remove('hidden');
+    const zc = document.getElementById('zoomControls');
+    if (zc) zc.classList.remove('hidden');
+
+    // New 3-pane workspace: reset state + auto-detect text
+    if (typeof onSessionReady === 'function') onSessionReady(file, d);
 
     toast(t('msg.upload_ok'), 'success');
   } catch (err) {
@@ -278,6 +297,7 @@ async function reloadBase() {
 
 // ── Mask tool setup ──────────────────────────────────────────
 function activateMaskTool() {
+  if (!cvMask) return;
   cvMask.style.pointerEvents = 'auto';
   cvMask.style.cursor = 'crosshair';
 }
@@ -1126,7 +1146,8 @@ async function loadFonts() {
 // ── Save / Download ──────────────────────────────────────────
 function setupSavePanel() {
   const fname = S.sessionId ? `edited_${S.sessionId.slice(0,8)}.png` : 'output.png';
-  document.getElementById('saveFilename').value = fname;
+  const el = document.getElementById('saveFilename');
+  if (el) el.value = fname;
 }
 
 async function saveImage() {
@@ -1198,7 +1219,9 @@ function startOver() {
   document.getElementById('dropZone').classList.remove('hidden');
   document.getElementById('zoomControls').classList.add('hidden');
   document.getElementById('imageInfo').classList.add('hidden');
-  document.getElementById('btnStep1Next').disabled = true;
+  const nextBtn = document.getElementById('btnStep1Next');
+  if (nextBtn) nextBtn.disabled = true;
+  if (typeof onSessionReset === 'function') onSessionReset();
 
   ctxBase.clearRect(0, 0, cvBase.width, cvBase.height);
   ctxMask.clearRect(0, 0, cvMask.width, cvMask.height);
@@ -1214,6 +1237,7 @@ function showProgress(msg) {
   const wrap  = document.getElementById('inpaintProgress');
   const fill  = document.getElementById('progressFill');
   const label = document.getElementById('progressLabel');
+  if (!wrap || !fill || !label) return;
   wrap.classList.remove('hidden');
   label.textContent = msg;
   fill.style.width  = '0%';
@@ -1227,6 +1251,7 @@ function showProgress(msg) {
 function hideProgress() {
   clearInterval(_progressTimer);
   const fill = document.getElementById('progressFill');
+  if (!fill) return;
   fill.style.width = '100%';
   setTimeout(() => {
     document.getElementById('inpaintProgress').classList.add('hidden');

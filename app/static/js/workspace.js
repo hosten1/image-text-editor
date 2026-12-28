@@ -1,0 +1,1498 @@
+/* ============================================================
+   Image Text Editor — Workspace Controller (new 3-pane UI)
+   Flow: open image → auto-detect text → click a text box on the
+   canvas / in the list → property panel auto-fills the detected
+   typography state (font, color, size, weight, italic,
+   decorations, spacing, line-height, rotation, stroke, shadow)
+   → type replacement text → live preview → Apply
+   (POST /api/replace-region: auto positions + inpaints only the
+   strokes + re-types with the detected/edited style).
+   ============================================================ */
+
+'use strict';
+
+/* global S, AD, t, getLang, onLangChange, toast, showLoading, hideLoading,
+          loadImageToCanvas, resizeCanvases, applyZoom, reloadBase, cvBase,
+          ctxBase, cvMask, ctxMask, cvText, ctxText, handleFileSelect,
+          clearMask, setTool, undoMask, getCanvasPos, _esc */
+
+(function (global) {
+  const WS = {
+    mode:         'replace',   // replace | mask | findreplace | batch
+    regions:      [],          // [{ id, box, ocr, sample, hasSample, status, applied, sampleUrl }]
+    selectedId:   null,
+    overlayEls:   new Map(),   // region id → DOM .bbox-overlay
+    dragEl:       null,        // overlay for the box being drawn (new text box)
+    props:        null,        // current edited style (mirrors prop panel)
+    fonts:        null,        // cached font list
+    pendingBox:   null,        // box waiting for a mask (manual mask mode)
+    undoStack:    [],          // [{ url, regions }]
+    compare:      false,
+    busy:         false,
+    addMode:      false,       // waiting for the user to drag a new text box
+    _inited:      false,
+    _analyzing:   new Set(),   // region ids currently being analyzed
+  };
+
+  const DEFAULT_STYLE = {
+    font_family:    '',
+    color:          '#000000',
+    font_size:      48,
+    weight:         400,
+    italic:         false,
+    underline:      false,
+    strikethrough:  false,
+    letter_spacing: 0,
+    line_height:    1.2,
+    rotation:       0,
+    stroke_width:   0,
+    stroke_color:   '#ffffff',
+    shadow_enabled: false,
+    shadow_x:       2,
+    shadow_y:       2,
+    shadow_blur:    2,
+    shadow_color:   '#000000',
+    align:          'left',
+    opacity:        1.0,
+    x:              0,
+    y:              0,
+  };
+
+  // ── Small helpers ────────────────────────────────────────
+  function $(id) { return document.getElementById(id); }
+
+  function _clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  function _clampBox(b) {
+    const x0 = _clamp(Math.round(Math.min(b[0], b[2])), 0, S.imageW - 1);
+    const y0 = _clamp(Math.round(Math.min(b[1], b[3])), 0, S.imageH - 1);
+    const x1 = _clamp(Math.round(Math.max(b[0], b[2])), x0 + 2, S.imageW);
+    const y1 = _clamp(Math.round(Math.max(b[1], b[3])), y0 + 2, S.imageH);
+    return [x0, y0, x1, y1];
+  }
+
+  function _evId() {
+    return 'reg_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+
+  function _normColor(c, fallback) {
+    if (!c) return fallback || '#000000';
+    let s = String(c).trim().toLowerCase();
+    if (/^#[0-9a-f]{6}$/.test(s)) return s;
+    if (/^#[0-9a-f]{3}$/.test(s)) {
+      return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
+    }
+    const m = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+    if (m) {
+      const toHex = n => _clamp(+n, 0, 255).toString(16).padStart(2, '0');
+      return '#' + toHex(m[1]) + toHex(m[2]) + toHex(m[3]);
+    }
+    return fallback || '#000000';
+  }
+
+  // Sample dict (from backend font_sampler.sample) → flat UI style
+  function styleFromSample(s) {
+    const st = Object.assign({}, DEFAULT_STYLE);
+    if (!s) return st;
+    st.font_family    = s.best_family || '';
+    st.color          = _normColor(s.color, '#000000');
+    st.font_size      = _clamp(parseInt(s.font_size, 10) || 48, 6, 400);
+    st.weight         = parseInt(s.weight, 10) || (s.bold ? 700 : 400);
+    st.italic         = !!s.italic;
+    st.underline      = !!s.underline;
+    st.strikethrough  = !!s.strikethrough;
+    st.letter_spacing = Number.isFinite(+s.letter_spacing) ? +s.letter_spacing : 0;
+    st.line_height    = +s.line_height > 0 ? +s.line_height : 1.2;
+    st.rotation       = Number.isFinite(+s.rotation) ? +s.rotation : 0;
+    st.stroke_width   = _clamp(parseInt(s.stroke_width, 10) || 0, 0, 20);
+    st.stroke_color   = _normColor(s.stroke_color, '#ffffff');
+    const sh = s.shadow || {};
+    st.shadow_enabled = !!sh.enabled;
+    st.shadow_x       = Number.isFinite(+sh.offset_x) ? +sh.offset_x : 2;
+    st.shadow_y       = Number.isFinite(+sh.offset_y) ? +sh.offset_y : 2;
+    st.shadow_blur    = Number.isFinite(+sh.blur) ? +sh.blur : 2;
+    st.shadow_color   = _normColor(sh.color, '#000000');
+    return st;
+  }
+
+  // Flat UI style → payload for /api/replace-region (style overrides)
+  function stylePayload(p) {
+    const out = {
+      font_family:    p.font_family || '',
+      color:          p.color,
+      font_size:      Math.round(p.font_size),
+      weight:         parseInt(p.weight, 10) || 400,
+      bold:           (parseInt(p.weight, 10) || 400) >= 600,
+      italic:         !!p.italic,
+      underline:      !!p.underline,
+      strikethrough:  !!p.strikethrough,
+      letter_spacing: +p.letter_spacing || 0,
+      line_height:    +p.line_height || 1.2,
+      rotation:       +p.rotation || 0,
+      stroke_width:   Math.round(+p.stroke_width || 0),
+      stroke_color:   p.stroke_color || '#ffffff',
+      align:          p.align || 'left',
+      opacity:        +p.opacity || 1.0,
+      shadow: {
+        enabled:  !!p.shadow_enabled,
+        offset_x: +p.shadow_x || 0,
+        offset_y: +p.shadow_y || 0,
+        blur:     +p.shadow_blur || 0,
+        color:    p.shadow_color || '#000000',
+      },
+    };
+    return out;
+  }
+
+  // ── HTML escaping (for any user / OCR text injected) ─────
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  // ═════════════════════════════════════════════════════════
+  //  Mode switching (left rail)
+  // ═════════════════════════════════════════════════════════
+  function setMode(mode) {
+    WS.mode = mode;
+    document.querySelectorAll('.rail-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.tool === mode);
+    });
+
+    const replacePane = $('wsReplacePane');
+    const maskPane    = $('panelMask');
+    const batchPane   = $('panelBatch');
+    const frPane      = $('panelFindReplace');
+
+    [replacePane, maskPane, batchPane, frPane].forEach(el => el && el.classList.add('hidden'));
+
+    const show = (el) => { if (el) el.classList.remove('hidden'); };
+
+    if (mode === 'replace') {
+      show(replacePane);
+      if (cvMask) cvMask.style.pointerEvents = 'none';
+      if (cvText) cvText.style.pointerEvents = 'none';
+      _hideOverlays(false);
+      S.currentStep = 1;
+      _refreshList();
+    } else if (mode === 'mask') {
+      show(maskPane);
+      if (S.sessionId) {
+        S.currentStep = 2;
+        clearMask();
+        cvMask.style.pointerEvents = 'auto';
+        cvMask.style.cursor = 'crosshair';
+        if (cvText) cvText.style.pointerEvents = 'none';
+        _hideOverlays(true);
+      }
+    } else if (mode === 'batch') {
+      show(batchPane);
+      if (cvMask) cvMask.style.pointerEvents = 'none';
+      if (typeof initBatchPanel === 'function') initBatchPanel();
+    } else if (mode === 'findreplace') {
+      show(frPane);
+      if (cvMask) cvMask.style.pointerEvents = 'none';
+      if (typeof _initFindReplacePanel === 'function') _initFindReplacePanel();
+    }
+  }
+
+  function _hideOverlays(hide) {
+    WS.overlayEls.forEach(el => { el.style.display = hide ? 'none' : ''; });
+  }
+
+  // ═════════════════════════════════════════════════════════
+  //  Auto-detect → left list + clickable boxes
+  // ═════════════════════════════════════════════════════════
+  async function detectText() {
+    if (!S.sessionId) { toast(t('msg.upload_first'), 'error'); return; }
+    const btn = $('btnDetect');
+    const lbl = $('detectBtnLabel');
+    if (btn) {
+      btn.disabled = true;
+      if (lbl) lbl.textContent = t('ws.detecting');
+    }
+    try {
+      const r = await fetch('/api/auto-detect', {
+        method:  'POST',
+        headers: {'Content-Type': 'application/json'},
+        body:    JSON.stringify({ session_id: S.sessionId, use_groq: false }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || t('msg.detect_failed'));
+
+      AD.boxes = d.boxes || [];
+      AD.ocr   = d.ocr   || [];
+      AD.maskUrl = d.mask_url;
+      AD.lastDetect = { total: AD.boxes.length, method: d.method };
+
+      WS.regions = AD.boxes.map((b, i) => ({
+        id:        _evId(),
+        box:       b.slice(),
+        ocr:       AD.ocr[i] || '',
+        sample:    null,
+        sampleUrl: null,
+        hasSample: false,
+        status:    'idle',
+        applied:   null,
+      }));
+      WS.selectedId = null;
+
+      if (!WS.regions.length) {
+        toast(t('msg.no_text_detected'), 'warn');
+        _refreshList();
+        _clearOverlays();
+        return;
+      }
+      _drawOverlays();
+      _refreshList();
+
+      // Analyze the first region so the property panel is useful at once.
+      selectRegion(WS.regions[0].id);
+      toast(t('msg.detect_ok', { n: WS.regions.length }), 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        if (lbl) lbl.textContent = t('ws.detect');
+      }
+    }
+  }
+
+  function _refreshList() {
+    const el = $('wsTextList');
+    if (!el) return;
+    if (!S.sessionId) {
+      el.innerHTML = `<div class="ws-text-empty">${esc(t('ws.empty_list'))}</div>`;
+      return;
+    }
+    if (!WS.regions.length) {
+      el.innerHTML = `<div class="ws-text-empty">${esc(t('ws.no_texts'))}</div>`;
+      return;
+    }
+    el.innerHTML = WS.regions.map((rg, i) => {
+      const label = (rg.ocr || '').trim() || t('ws.region_n', { n: i + 1 });
+      const done = rg.status === 'applied' ? `<span class="txt-item-badge">✓</span>` : '';
+      return `<div class="txt-item${rg.id === WS.selectedId ? ' active' : ''}"
+                   data-id="${rg.id}" onclick="selectRegion('${rg.id}')"
+                   title="${esc(label)}">
+                <span class="txt-item-text">${esc(label)}</span>${done}
+              </div>`;
+    }).join('');
+  }
+
+  function _clearOverlays() {
+    WS.overlayEls.forEach(el => el.remove());
+    WS.overlayEls.clear();
+  }
+
+  function _drawOverlays() {
+    _clearOverlays();
+    const stack = $('canvasStack');
+    if (!stack) return;
+
+    WS.regions.forEach((rg, i) => {
+      const [x0, y0, x1, y1] = rg.box;
+      const el = document.createElement('div');
+      el.className = 'bbox-overlay' + (rg.id === WS.selectedId ? ' selected' : '');
+      el.dataset.id = rg.id;
+      el.style.left   = (x0 * S.scale) + 'px';
+      el.style.top    = (y0 * S.scale) + 'px';
+      el.style.width  = Math.max(4, (x1 - x0) * S.scale) + 'px';
+      el.style.height = Math.max(4, (y1 - y0) * S.scale) + 'px';
+      const ocr = (rg.ocr || '').trim();
+      const lbl = document.createElement('div');
+      lbl.className = 'bbox-label';
+      lbl.textContent = ocr
+        ? (ocr.length > 26 ? ocr.slice(0, 26) + '…' : ocr)
+        : t('ws.region_n', { n: i + 1 });
+      el.appendChild(lbl);
+      el.addEventListener('click', ev => {
+        ev.stopPropagation();
+        selectRegion(rg.id);
+      });
+      stack.appendChild(el);
+      WS.overlayEls.set(rg.id, el);
+    });
+  }
+
+  // Keep boxes aligned when zooming
+  function syncOverlayPositions() {
+    WS.overlayEls.forEach((el, id) => {
+      const rg = WS.regions.find(r => r.id === id);
+      if (!rg) return;
+      const [x0, y0, x1, y1] = rg.box;
+      el.style.left   = (x0 * S.scale) + 'px';
+      el.style.top    = (y0 * S.scale) + 'px';
+      el.style.width  = Math.max(4, (x1 - x0) * S.scale) + 'px';
+      el.style.height = Math.max(4, (y1 - y0) * S.scale) + 'px';
+    });
+  }
+
+  // ── Selection + analysis ─────────────────────────────────
+  async function selectRegion(id) {
+    const rg = WS.regions.find(r => r.id === id);
+    if (!rg) return;
+    WS.selectedId = id;
+
+    WS.overlayEls.forEach((el, k) => el.classList.toggle('selected', k === id));
+    _refreshList();
+
+    // Reset per-region editing state: keep the applied style if any.
+    WS.props = rg.hasSample
+      ? Object.assign({}, styleFromSample(rg.sample || {}),
+                      rg.applied ? _styleFromApplied(rg.applied) : {})
+      : styleFromSample(rg.sample);
+    WS.props.x = rg.box[0];
+    WS.props.y = rg.box[1];
+
+    showPropEditor(rg);
+    renderPreview();
+
+    if (!rg.hasSample && !WS._analyzing.has(id)) {
+      await analyzeRegion(rg);
+    }
+  }
+
+  function _styleFromApplied(a) {
+    const st = {};
+    if (!a) return st;
+    if (a.font_family) st.font_family = a.font_family;
+    if (a.color) st.color = _normColor(a.color, '#000000');
+    if (a.font_size) st.font_size = a.font_size;
+    if (a.weight) st.weight = a.weight;
+    if (a.italic !== undefined) st.italic = !!a.italic;
+    if (a.underline !== undefined) st.underline = !!a.underline;
+    if (a.strikethrough !== undefined) st.strikethrough = !!a.strikethrough;
+    if (a.letter_spacing !== undefined) st.letter_spacing = a.letter_spacing;
+    if (a.line_height !== undefined) st.line_height = a.line_height;
+    if (a.rotation !== undefined) st.rotation = a.rotation;
+    if (a.stroke_width !== undefined) st.stroke_width = a.stroke_width;
+    if (a.stroke_color) st.stroke_color = _normColor(a.stroke_color, '#ffffff');
+    if (a.shadow) {
+      st.shadow_enabled = !!a.shadow.enabled;
+      st.shadow_x = a.shadow.offset_x;
+      st.shadow_y = a.shadow.offset_y;
+      st.shadow_blur = a.shadow.blur;
+      st.shadow_color = a.shadow.color;
+    }
+    return st;
+  }
+
+  async function analyzeRegion(rg) {
+    if (!rg || !S.sessionId) return;
+    WS._analyzing.add(rg.id);
+    try {
+      const r = await fetch('/api/analyze-text', {
+        method:  'POST',
+        headers: {'Content-Type': 'application/json'},
+        body:    JSON.stringify({
+          session_id: S.sessionId,
+          box:        rg.box,
+          ocr:        [rg.ocr || ''],
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || t('msg.detect_failed'));
+      const info = (d.results && d.results[0]) || null;
+      if (info) {
+        rg.sample    = info;
+        rg.sampleUrl = info.sample_url || null;
+        rg.hasSample = true;
+        if (!rg.ocr && info.ocr_text) {
+          rg.ocr = info.ocr_text;
+          _refreshList();
+          const lbl = WS.overlayEls.get(rg.id)?.querySelector('.bbox-label');
+          if (lbl) lbl.textContent = rg.ocr.slice(0, 26);
+        }
+      }
+      if (WS.selectedId === rg.id) {
+        WS.props = Object.assign({}, styleFromSample(rg.sample));
+        WS.props.x = rg.box[0];
+        WS.props.y = rg.box[1];
+        showPropEditor(rg);
+        renderPreview();
+      }
+    } catch (err) {
+      console.warn('analyzeRegion failed', err);
+      if (WS.selectedId === rg.id) {
+        WS.props = Object.assign({}, DEFAULT_STYLE);
+        WS.props.x = rg.box[0];
+        WS.props.y = rg.box[1];
+        showPropEditor(rg);
+        renderPreview();
+      }
+    } finally {
+      WS._analyzing.delete(rg.id);
+    }
+  }
+
+  async function redetectSelected() {
+    const rg = WS.regions.find(r => r.id === WS.selectedId);
+    if (!rg) { toast(t('ws.select_first'), 'error'); return; }
+    // Force re-analysis with the current box and OCR hint.
+    rg.hasSample = false;
+    rg.sample = null;
+    showLoading(t('ws.analyzing'));
+    try {
+      await analyzeRegion(rg);
+      toast(t('ws.analyzed'), 'success');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  // ═════════════════════════════════════════════════════════
+  //  Property panel
+  // ═════════════════════════════════════════════════════════
+  function showPropEditor(rg) {
+    const empty = $('propEmpty');
+    const ed    = $('propEditor');
+    const mode  = $('propMode');
+    if (!ed) return;
+    if (empty) empty.classList.add('hidden');
+    ed.classList.remove('hidden');
+    if (mode) {
+      mode.textContent = rg && rg.isNew ? t('ws.mode.add') : t('ws.mode.replace');
+    }
+
+    if (rg) {
+      const orig = $('propOriginal');
+      if (orig) orig.textContent = (rg.ocr || '').trim() || '—';
+      const txt = $('propText');
+      if (txt && !txt.dataset.touched) {
+        // Default to the OCR text so the user can edit it directly.
+        txt.value = (rg.ocr || '').trim();
+      }
+    }
+    syncPropsToUI();
+  }
+
+  function showPropEmpty() {
+    const empty = $('propEmpty');
+    const ed    = $('propEditor');
+    if (empty) empty.classList.remove('hidden');
+    if (ed) ed.classList.add('hidden');
+    const cur = $('textCursor');
+    if (cur) cur.classList.add('hidden');
+    if (ctxText && cvText) ctxText.clearRect(0, 0, cvText.width, cvText.height);
+  }
+
+  function syncPropsToUI() {
+    const p = WS.props || DEFAULT_STYLE;
+    const setVal = (id, v) => { const e = $(id); if (e) e.value = v; };
+    const setTxt = (id, v) => { const e = $(id); if (e) e.textContent = v; };
+
+    setVal('propColor',      p.color);
+    setTxt('propColorHex',   p.color);
+    setVal('propFontSize',   Math.round(p.font_size));
+    setTxt('propFontSizeVal', Math.round(p.font_size) + 'px');
+    setVal('propSpacing',    Math.round(p.letter_spacing));
+    setTxt('propSpacingVal', Math.round(p.letter_spacing) + 'px');
+    setVal('propLineHeight', (+p.line_height).toFixed(2));
+    setTxt('propLineHeightVal', (+p.line_height).toFixed(2));
+    setVal('propOpacity',    Math.round((+p.opacity || 1) * 100));
+    setTxt('propOpacityVal', Math.round((+p.opacity || 1) * 100) + '%');
+    setVal('propRotation',   Math.round(p.rotation || 0));
+    setTxt('propRotationVal', Math.round(p.rotation || 0) + '°');
+    setVal('propStrokeWidth', Math.round(p.stroke_width || 0));
+    setVal('propStrokeColor', p.stroke_color || '#ffffff');
+    setVal('propShadowX', p.shadow_x);
+    setVal('propShadowY', p.shadow_y);
+    setVal('propShadowBlur', p.shadow_blur);
+    setVal('propShadowColor', p.shadow_color || '#000000');
+    setVal('propX', Math.round(p.x));
+    setVal('propY', Math.round(p.y));
+
+    const chk = $('propShadowEnabled');
+    if (chk) chk.checked = !!p.shadow_enabled;
+    const sopts = $('propShadowOpts');
+    if (sopts) sopts.classList.toggle('hidden', !p.shadow_enabled);
+
+    // weight buttons
+    const w = parseInt(p.weight, 10) || 400;
+    setTxt('propWeightVal', String(w));
+    document.querySelectorAll('#weightRow .seg-mini').forEach(b => {
+      b.classList.toggle('active', Math.abs((+b.dataset.w) - w) <= 50);
+    });
+
+    // format buttons
+    _toggleCls('fmtBold', w >= 600);
+    _toggleCls('fmtItalic', !!p.italic);
+    _toggleCls('fmtUnderline', !!p.underline);
+    _toggleCls('fmtStrike', !!p.strikethrough);
+    _toggleCls('fmtAlignL', p.align === 'left' || !p.align);
+    _toggleCls('fmtAlignC', p.align === 'center');
+    _toggleCls('fmtAlignR', p.align === 'right');
+
+    // font select
+    const sel = $('fontFamily');
+    if (sel) {
+      if (!WS.fonts) {
+        sel.innerHTML = '<option value="">' + esc(t('font.default')) + '</option>';
+      }
+      let found = false;
+      for (const opt of sel.options) {
+        if (opt.value === p.font_family) { found = true; break; }
+      }
+      if (!found && p.font_family) {
+        const o = document.createElement('option');
+        o.value = o.textContent = p.font_family;
+        sel.appendChild(o);
+      }
+      sel.value = p.font_family || '';
+    }
+
+    // detected font matches
+    const matchesEl = $('propMatches');
+    const rg = WS.regions.find(r => r.id === WS.selectedId);
+    if (matchesEl) {
+      const ms = (rg && rg.sample && rg.sample.matches) || [];
+      if (!ms.length) {
+        matchesEl.innerHTML = `<span class="prop-mono">${esc(t('prop.no_matches'))}</span>`;
+      } else {
+        matchesEl.innerHTML = ms.map((m, i) =>
+          `<button class="match-chip${p.font_family === m.family ? ' active' : ''}"
+                   onclick="chooseMatchFont('${esc(m.family).replace(/'/g, "\\'")}')">
+             ${esc(m.family)}<span class="match-score">${Math.round((m.score || 0) * 100)}%</span>
+           </button>`).join('');
+      }
+    }
+
+    // state chips
+    const chips = $('propStateChips');
+    if (chips) chips.innerHTML = _renderStateChips(rg && rg.sample);
+  }
+
+  function _toggleCls(id, on) {
+    const e = $(id);
+    if (e) e.classList.toggle('active', !!on);
+  }
+
+  function _renderStateChips(s) {
+    if (!s) {
+      return `<span class="state-chip">${esc(t('prop.no_matches'))}</span>`;
+    }
+    const chips = [];
+    const add = (label, on) => chips.push(
+      `<span class="state-chip${on ? ' on' : ''}">${esc(label)}</span>`);
+    if (s.weight) add(t('state.weight', { v: s.weight }), (s.weight || 400) >= 600);
+    if (s.italic) add(t('state.italic'), true);
+    if (s.underline) add(t('state.underline'), true);
+    if (s.strikethrough) add(t('state.strike'), true);
+    if (Math.abs(s.rotation || 0) >= 0.5) add(t('state.rotation', { v: s.rotation }), true);
+    if (Math.abs(s.letter_spacing || 0) >= 0.5) add(t('state.tracking', { v: s.letter_spacing }), true);
+    if (s.line_height && Math.abs((s.line_height || 1.2) - 1.2) >= 0.08)
+      add(t('state.line_height', { v: (+s.line_height).toFixed(2) }), true);
+    if ((s.stroke_width || 0) > 0) add(t('state.stroke', { v: s.stroke_width }), true);
+    if (s.shadow && s.shadow.enabled) add(t('state.shadow'), true);
+    add(s.is_serif ? t('state.serif') : t('state.sans'), true);
+    if (s.color) add(s.color, true);
+    return chips.join('');
+  }
+
+  // ── Property mutation ────────────────────────────────────
+  function onPropInput(field, value) {
+    if (!WS.props) WS.props = Object.assign({}, DEFAULT_STYLE);
+    const p = WS.props;
+    switch (field) {
+      case 'text': {
+        const txt = $('propText');
+        if (txt) txt.dataset.touched = '1';
+        break;
+      }
+      case 'font_family':    p.font_family = value || ''; break;
+      case 'color':          p.color = _normColor(value, '#000000'); break;
+      case 'font_size':      p.font_size = _clamp(+value || 48, 6, 400); break;
+      case 'weight':         p.weight = +value || 400; break;
+      case 'letter_spacing': p.letter_spacing = +value || 0; break;
+      case 'line_height':    p.line_height = _clamp(+value || 1.2, 0.5, 3.5); break;
+      case 'opacity':        p.opacity = _clamp(+value || 1, 0.05, 1); break;
+      case 'rotation':       p.rotation = +value || 0; break;
+      case 'stroke_width':   p.stroke_width = _clamp(+value || 0, 0, 20); break;
+      case 'stroke_color':   p.stroke_color = _normColor(value, '#ffffff'); break;
+      case 'shadow_enabled': p.shadow_enabled = !!value; break;
+      case 'shadow_x':       p.shadow_x = +value || 0; break;
+      case 'shadow_y':       p.shadow_y = +value || 0; break;
+      case 'shadow_blur':    p.shadow_blur = _clamp(+value || 0, 0, 30); break;
+      case 'shadow_color':   p.shadow_color = _normColor(value, '#000000'); break;
+      case 'x':              p.x = +value || 0; break;
+      case 'y':              p.y = +value || 0; break;
+      case 'align':          p.align = value || 'left'; break;
+      default: break;
+    }
+    syncPropsToUI();
+    renderPreview();
+    void field;
+  }
+
+  function setWeight(w) {
+    if (!WS.props) return;
+    WS.props.weight = +w;
+    // keep italic etc. untouched
+    syncPropsToUI();
+    renderPreview();
+  }
+
+  function toggleFmt(which) {
+    if (!WS.props) return;
+    if (which === 'bold') {
+      WS.props.weight = (parseInt(WS.props.weight, 10) || 400) >= 600 ? 400 : 700;
+    } else {
+      WS.props[which] = !WS.props[which];
+    }
+    syncPropsToUI();
+    renderPreview();
+  }
+
+  function setAlign(a) {
+    if (!WS.props) return;
+    WS.props.align = a;
+    syncPropsToUI();
+    renderPreview();
+  }
+
+  function chooseMatchFont(family) {
+    if (!WS.props) return;
+    WS.props.font_family = family;
+    syncPropsToUI();
+    renderPreview();
+  }
+
+  function saveModelPref() {
+    const sel = $('propModel');
+    if (!sel) return;
+    try { localStorage.setItem('ite_model', sel.value); } catch (_) { /* ignore */ }
+  }
+
+  // ── Font list + search ───────────────────────────────────
+  async function loadFontOptions() {
+    if (WS.fonts) return;
+    try {
+      const r = await fetch('/api/fonts');
+      const d = await r.json();
+      WS.fonts = (d.fonts || []).map(f => String(f));
+    } catch (_) {
+      WS.fonts = [];
+    }
+    _renderFontOptions('');
+  }
+
+  function _renderFontOptions(filter) {
+    const sel = $('fontFamily');
+    if (!sel) return;
+    const q = (filter || '').trim().toLowerCase();
+    const fonts = (WS.fonts || []).filter(f => !q || f.toLowerCase().includes(q));
+    const cur = WS.props ? WS.props.font_family : '';
+    sel.innerHTML = `<option value="">${esc(t('font.default'))}</option>` +
+      fonts.map(f => `<option value="${esc(f)}"${f === cur ? ' selected' : ''}>${esc(f)}</option>`).join('');
+    if (cur && !fonts.includes(cur)) {
+      const o = document.createElement('option');
+      o.value = o.textContent = cur;
+      o.selected = true;
+      sel.appendChild(o);
+    }
+  }
+
+  function filterFontOptions() {
+    const inp = $('fontSearch');
+    _renderFontOptions(inp ? inp.value : '');
+  }
+
+  // ═════════════════════════════════════════════════════════
+  //  Live preview on cvText (scaled to display)
+  // ═════════════════════════════════════════════════════════
+  function renderPreview() {
+    if (!cvText || !ctxText || !S.sessionId) return;
+    if (!WS.props) return;
+    const p = WS.props;
+    const txtEl = $('propText');
+    const text = txtEl ? txtEl.value : '';
+    ctxText.clearRect(0, 0, cvText.width, cvText.height);
+    if (!text) {
+      const cur = $('textCursor');
+      if (cur) cur.classList.add('hidden');
+      return;
+    }
+
+    const sc = S.scale;
+    const fs = Math.max(4, p.font_size * sc);
+    const chk = $('chkAutoFit');
+    const autoFit = chk ? chk.checked : true;
+
+    // Determine draw origin
+    const rg = WS.regions.find(r => r.id === WS.selectedId);
+    let boxW = null, boxH = null;
+    if (rg && rg.box) {
+      boxW = (rg.box[2] - rg.box[0]) * sc;
+      boxH = (rg.box[3] - rg.box[1]) * sc;
+    }
+
+    ctxText.save();
+    ctxText.globalAlpha = _clamp(p.opacity || 1, 0, 1);
+    const weight = parseInt(p.weight, 10) || 400;
+    const style  = p.italic ? 'italic ' : '';
+    const weightCss = weight >= 600 ? '700' : (weight <= 300 ? '300' : '400');
+    // Font stack: requested family first, then CJK-capable faces (mostly
+    // HarmonyOS sans / PingFang / Songti / STHeiti) so Chinese never falls
+    // back to a tofu box when the chosen family lacks CJK glyphs.
+    const CJK_STACK = '"Songti SC", "Songti", "STSong", "Hiragino Sans GB", "PingFang SC", "Heiti SC", "STHeiti", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
+    const fontStack = (fam) => (fam
+      ? `"${fam}", ${CJK_STACK}`
+      : CJK_STACK);
+    ctxText.font = `${style}${weightCss} ${fs}px ${fontStack(p.font_family)}`;
+    ctxText.textBaseline = 'top';
+    ctxText.textAlign = 'left';
+    ctxText.lineJoin = 'round';
+
+    const lines = String(text).split('\n');
+    const lineH = fs * (+p.line_height || 1.2);
+    const spacing = (+p.letter_spacing || 0) * sc;
+
+    // measure helper (tracking aware)
+    const measure = (ln) => {
+      if (!spacing) return ctxText.measureText(ln).width;
+      let w = 0;
+      for (const ch of ln) w += ctxText.measureText(ch).width + spacing;
+      return Math.max(0, w - spacing);
+    };
+    let maxW = 0;
+    for (const ln of lines) maxW = Math.max(maxW, measure(ln));
+    let blockH = lineH * lines.length;
+
+    // Auto-fit adjustment (mirrors _fit_size in text_overlay.py)
+    let effFs = fs;
+    if (autoFit && boxW && boxH && boxW > 4 && boxH > 4) {
+      const scaleW = boxW * 0.95 / Math.max(1, maxW || 1);
+      const scaleH = boxH * 0.95 / Math.max(1, blockH || 1);
+      const k = Math.min(scaleW, scaleH);
+      if (k < 0.995 || k > 1.005) {
+        effFs = Math.max(4, fs * k);
+        ctxText.font = `${style}${weightCss} ${effFs}px ${fontStack(p.font_family)}`;
+        const fsRatio = effFs / fs;
+        maxW *= fsRatio;
+        blockH *= fsRatio;
+      }
+    }
+    const lineHfinal = effFs * (+p.line_height || 1.2);
+    const spacingFinal = spacing * (effFs / Math.max(1, fs));
+
+    // origin: centered vertically in the box, aligned horizontally
+    let baseX = (p.x || 0) * sc;
+    let baseY = (p.y || 0) * sc;
+    if (rg && rg.box && autoFit) {
+      baseX = rg.box[0] * sc;
+      baseY = rg.box[1] * sc + Math.max(0, (boxH - blockH) / 2);
+    } else if (rg && rg.box && !autoFit) {
+      baseX = (p.x || rg.box[0]) * sc;
+      baseY = (p.y || rg.box[1]) * sc;
+    }
+
+    const drawTextPass = (color, sx, sy, isShadow) => {
+      ctxText.fillStyle = color;
+      const strokeW = (!isShadow && (p.stroke_width || 0) > 0) ? (p.stroke_width * sc * 2) : 0;
+      if (strokeW > 0) {
+        ctxText.strokeStyle = p.stroke_color || '#ffffff';
+        ctxText.lineWidth = strokeW;
+      }
+      ctxText.save();
+      if (Math.abs(p.rotation || 0) >= 0.05) {
+        const cx = baseX + Math.max(maxW / 2, 4);
+        const cy = baseY + Math.max(blockH / 2, 4);
+        ctxText.translate(cx, cy);
+        ctxText.rotate((p.rotation || 0) * Math.PI / 180);
+        ctxText.translate(-cx, -cy);
+      }
+      lines.forEach((ln, i) => {
+        let x = baseX + sx;
+        if (p.align === 'center' && boxW) x += (boxW - measure(ln) * (effFs / Math.max(1, fs))) / 2;
+        if (p.align === 'right' && boxW) x += boxW - measure(ln) * (effFs / Math.max(1, fs));
+        const y = baseY + i * lineHfinal + sy;
+        if (spacingFinal) {
+          let cx = x;
+          for (const ch of ln) {
+            if (strokeW > 0) ctxText.strokeText(ch, cx, y);
+            ctxText.fillText(ch, cx, y);
+            cx += ctxText.measureText(ch).width + spacingFinal;
+          }
+        } else {
+          if (strokeW > 0) ctxText.strokeText(ln, x, y);
+          ctxText.fillText(ln, x, y);
+        }
+      });
+      ctxText.restore();
+    };
+
+    // Shadow first
+    if (p.shadow_enabled) {
+      ctxText.save();
+      if ((p.shadow_blur || 0) > 0) {
+        ctxText.shadowColor = p.shadow_color || '#000000';
+        ctxText.shadowBlur = p.shadow_blur * sc;
+      }
+      drawTextPass(p.shadow_color || '#000000', (p.shadow_x || 0) * sc, (p.shadow_y || 0) * sc, true);
+      ctxText.restore();
+    }
+    // Main pass
+    drawTextPass(p.color || '#000000', 0, 0, false);
+
+    // Decorations (underline / strikethrough)
+    if (p.underline || p.strikethrough) {
+      ctxText.save();
+      ctxText.strokeStyle = p.color || '#000000';
+      ctxText.lineWidth = Math.max(1, effFs / 16);
+      const scaleBack = Math.max(1, fs) / Math.max(1, effFs);
+      lines.forEach((ln, i) => {
+        const lw = measure(ln) * (effFs / Math.max(1, fs));
+        let x = baseX;
+        if (p.align === 'center' && boxW) x += (boxW - lw) / 2;
+        if (p.align === 'right' && boxW) x += boxW - lw;
+        const y = baseY + i * lineHfinal;
+        if (p.underline) {
+          const uy = y + effFs * 1.02;
+          ctxText.beginPath(); ctxText.moveTo(x, uy); ctxText.lineTo(x + lw, uy); ctxText.stroke();
+        }
+        if (p.strikethrough) {
+          const sy2 = y + effFs * 0.56;
+          ctxText.beginPath(); ctxText.moveTo(x, sy2); ctxText.lineTo(x + lw, sy2); ctxText.stroke();
+        }
+      });
+      ctxText.restore();
+      void scaleBack;
+    }
+    ctxText.restore();
+
+    // crosshair hint
+    const cur = $('textCursor');
+    if (cur) {
+      cur.classList.add('hidden');
+    }
+  }
+
+  // ═════════════════════════════════════════════════════════
+  //  Apply replacement (single selected region)
+  // ═════════════════════════════════════════════════════════
+  async function applyReplace() {
+    if (!S.sessionId) { toast(t('msg.upload_first'), 'error'); return; }
+    if (WS.busy) return;
+
+    const rg = WS.regions.find(r => r.id === WS.selectedId);
+    const txtEl = $('propText');
+    const text = txtEl ? txtEl.value : '';
+    if (!text.trim()) { toast(t('ws.enter_text'), 'error'); return; }
+
+    const modelSel = $('propModel');
+    const model = modelSel ? modelSel.value : 'lama';
+    const chk = $('chkAutoFit');
+    const autoFit = chk ? chk.checked : true;
+    const p = WS.props || Object.assign({}, DEFAULT_STYLE);
+
+    WS.busy = true;
+    const btn = $('btnApplyReplace');
+    if (btn) { btn.disabled = true; btn.textContent = t('ws.applying'); }
+    showLoading(t('ws.applying'));
+
+    try {
+      if (!rg) {
+        // New text box: no region / no inpainting — just composite onto current.
+        await _applyNewTextBox(text, p, autoFit);
+        return;
+      }
+
+      const body = {
+        session_id: S.sessionId,
+        box:        rg.box,
+        text:       text,
+        ocr_text:   rg.ocr || '',
+        // 'current' = latest stage (with_text → inpainted → source) so
+        // consecutive replacements stack instead of resetting to source.
+        source:     'current',
+        model:      model,
+        prompt:     'seamless background texture, no text',
+        negative_prompt: 'text, letters, watermark',
+        style:      stylePayload(p),
+        auto_fit:   autoFit,
+        save_stage: 'result.png',
+      };
+      const r = await fetch('/api/replace-region', {
+        method:  'POST',
+        headers: {'Content-Type': 'application/json'},
+        body:    JSON.stringify(body),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || t('msg.inpaint_failed'));
+
+      // Push undo snapshot (previous image + region states)
+      WS.undoStack.push({
+        url: S.urls.current,
+        regions: WS.regions.map(x => Object.assign({}, x, { sample: x.sample })),
+      });
+      if (WS.undoStack.length > 20) WS.undoStack.shift();
+
+      S.urls.withText = d.image_url;
+      S.urls.inpainted = '/api/session/' + S.sessionId + '/inpainted.png';
+      S.urls.current  = d.image_url;
+      S.inpaintDone   = true;
+
+      rg.status  = 'applied';
+      rg.applied = d.applied || null;
+      rg.box     = rg.box.slice();
+
+      await loadImageToCanvas(d.image_url);
+      showCanvasStack();
+      _drawOverlays();
+      _refreshList();
+      renderPreview();
+      toast(t('ws.replaced_ok'), 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      WS.busy = false;
+      if (btn) { btn.disabled = false; btn.textContent = t('ws.apply'); }
+      hideLoading();
+    }
+  }
+
+  async function _applyNewTextBox(text, p, autoFit) {
+    if (!WS.pendingBox) { toast(t('ws.select_first'), 'error'); return; }
+    const [x0, y0, x1, y1] = WS.pendingBox;
+    const body = {
+      session_id:  S.sessionId,
+      // Prefer compositing onto the latest image so earlier replacements stay.
+      source:      'with_text',
+      text:        text,
+      x:           Math.round(p.x || x0),
+      y:           Math.round(p.y || y0),
+      font_size:   Math.round(p.font_size || 48),
+      font_family: p.font_family || '',
+      color:       p.color || '#000000',
+      bold:        (parseInt(p.weight, 10) || 400) >= 600,
+      italic:      !!p.italic,
+      weight:      parseInt(p.weight, 10) || 400,
+      underline:   !!p.underline,
+      strikethrough: !!p.strikethrough,
+      letter_spacing: +p.letter_spacing || 0,
+      line_height: +p.line_height || 1.2,
+      rotation:    +p.rotation || 0,
+      stroke_width: Math.round(p.stroke_width || 0),
+      stroke_color: p.stroke_color || '#ffffff',
+      align:       p.align || 'left',
+      opacity:     __import_opacity(p),
+      shadow:      stylePayload(p).shadow,
+      fit_bbox:    autoFit ? [x0, y0, x1, y1] : null,
+      box_width:   autoFit ? (x1 - x0) : null,
+      box_height:  autoFit ? (y1 - y0) : null,
+    };
+    try {
+      const r = await fetch('/api/add-text', {
+        method:  'POST',
+        headers: {'Content-Type': 'application/json'},
+        body:    JSON.stringify(body),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || t('msg.text_overlay_failed'));
+
+      WS.undoStack.push({
+        url: S.urls.current,
+        regions: WS.regions.map(x => Object.assign({}, x)),
+      });
+      S.urls.withText = d.image_url;
+      S.urls.current  = d.image_url;
+      S.inpaintDone   = true;
+
+      // Append as an applied new region so it stays visible/selectable
+      const region = {
+        id: _evId(),
+        box: WS.pendingBox.slice(),
+        ocr: '',
+        sample: null,
+        sampleUrl: null,
+        hasSample: true,
+        status: 'applied',
+        applied: stylePayload(p),
+        isNew: true,
+      };
+      WS.regions.push(region);
+      WS.selectedId = region.id;
+      WS.pendingBox = null;
+
+      await loadImageToCanvas(d.image_url);
+      showCanvasStack();
+      _drawOverlays();
+      _refreshList();
+      renderPreview();
+      toast(t('ws.replaced_ok'), 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  // small helper to keep the payload builder happy (opacity already 0..1)
+  function __import_opacity(p) {
+    const v = +p.opacity;
+    return Number.isFinite(v) ? _clamp(v, 0.05, 1) : 1.0;
+  }
+
+  // ═════════════════════════════════════════════════════════
+  //  Add a new text box (drag on canvas)
+  // ═════════════════════════════════════════════════════════
+  function startAddTextBox() {
+    if (!S.sessionId) { toast(t('msg.upload_first'), 'error'); return; }
+    // Deselect current region; the user drags a fresh box on the canvas.
+    WS.selectedId = null;
+    WS.addMode = true;
+    WS.overlayEls.forEach(el => el.classList.remove('selected'));
+    _refreshList();
+
+    // Empty props for the new text box
+    WS.props = Object.assign({}, DEFAULT_STYLE);
+    WS.props.color = '#181818';
+    WS.props.font_size = 48;
+    WS.props.x = Math.round(S.imageW / 2);
+    WS.props.y = Math.round(S.imageH / 2);
+    WS.pendingBox = null;
+
+    const txt = $('propText');
+    if (txt) { txt.value = ''; delete txt.dataset.touched; }
+    showPropEditor({ isNew: true, ocr: '' });
+
+    // Switch to a transparent drag layer: cvText receives pointer events
+    cvText.classList.remove('hidden');
+    cvText.style.pointerEvents = 'auto';
+    cvText.style.cursor = 'crosshair';
+    toast(t('ws.add_drag_hint'), '');
+    _bindAddDrag();
+  }
+
+  let _addDragBound = false;
+  function _bindAddDrag() {
+    if (_addDragBound) return;
+    _addDragBound = true;
+    const toImg = (e) => {
+      const rect = cvText.getBoundingClientRect();
+      const cx = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+      const cy = (e.touches ? e.touches[0].clientY : e.clientY) - rect.top;
+      return { x: _clamp(Math.round(cx / S.scale), 0, S.imageW), y: _clamp(Math.round(cy / S.scale), 0, S.imageH) };
+    };
+    let start = null;
+
+    const onDown = (e) => {
+      if (!WS.addMode) return;
+      e.preventDefault();
+      start = toImg(e);
+      if (!WS.dragEl) {
+        WS.dragEl = document.createElement('div');
+        WS.dragEl.className = 'bbox-overlay selected';
+        WS.dragEl.style.pointerEvents = 'none';
+        $('canvasStack').appendChild(WS.dragEl);
+      }
+      WS.dragEl.style.display = '';
+      WS.dragEl.style.left = (start.x * S.scale) + 'px';
+      WS.dragEl.style.top  = (start.y * S.scale) + 'px';
+      WS.dragEl.style.width = '2px';
+      WS.dragEl.style.height = '2px';
+    };
+    const onMove = (e) => {
+      if (!WS.addMode || !start) return;
+      const cur = toImg(e);
+      const x0 = Math.min(start.x, cur.x), y0 = Math.min(start.y, cur.y);
+      const x1 = Math.max(start.x, cur.x), y1 = Math.max(start.y, cur.y);
+      WS.dragEl.style.left   = (x0 * S.scale) + 'px';
+      WS.dragEl.style.top    = (y0 * S.scale) + 'px';
+      WS.dragEl.style.width  = ((x1 - x0) * S.scale) + 'px';
+      WS.dragEl.style.height = ((y1 - y0) * S.scale) + 'px';
+    };
+    const onUp = (e) => {
+      if (!WS.addMode || !start) return;
+      const cur = toImg(e);
+      const x0 = Math.min(start.x, cur.x), y0 = Math.min(start.y, cur.y);
+      const x1 = Math.max(start.x, cur.x), y1 = Math.max(start.y, cur.y);
+      start = null;
+      if (x1 - x0 < 8 || y1 - y0 < 8) {
+        // Treat as a click: default box ~ 240×60 at the click point
+        const bw = Math.round(Math.min(260, S.imageW * 0.35));
+        const bh = Math.round(Math.min(70, S.imageH * 0.12));
+        WS.pendingBox = _clampBox([x0, y0, Math.min(S.imageW, x0 + bw), Math.min(S.imageH, y0 + bh)]);
+      } else {
+        WS.pendingBox = _clampBox([x0, y0, x1, y1]);
+      }
+      _finishAddDrag();
+    };
+
+    cvText.addEventListener('mousedown', onDown);
+    cvText.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    cvText.addEventListener('touchstart', onDown, { passive: false });
+    cvText.addEventListener('touchmove', onMove, { passive: false });
+    cvText.addEventListener('touchend', onUp);
+  }
+
+  function _finishAddDrag() {
+    WS.addMode = false;
+    if (WS.dragEl) { WS.dragEl.remove(); WS.dragEl = null; }
+    cvText.style.pointerEvents = 'none';
+    cvText.style.cursor = '';
+    if (!WS.pendingBox) return;
+
+    WS.props.x = WS.pendingBox[0];
+    WS.props.y = WS.pendingBox[1];
+    // Create a preview "region" for auto-fit measurement but leave it un-applied.
+    const region = {
+      id: _evId(),
+      box: WS.pendingBox.slice(),
+      ocr: '',
+      sample: null,
+      sampleUrl: null,
+      hasSample: true,
+      status: 'idle',
+      applied: null,
+      isNew: true,
+      pending: true,
+    };
+    // Replace any previous pending new region
+    WS.regions = WS.regions.filter(r => !r.pending);
+    WS.regions.push(region);
+    WS.selectedId = region.id;
+    _drawOverlays();
+    _refreshList();
+    showPropEditor(region);
+    const txt = $('propText');
+    if (txt) txt.focus();
+    renderPreview();
+  }
+
+  // ═════════════════════════════════════════════════════════
+  //  Manual mask mode → use painted area as a region box
+  // ═════════════════════════════════════════════════════════
+  async function applyMaskRegion() {
+    if (!S.sessionId) { toast(t('msg.upload_first'), 'error'); return; }
+    if (typeof isMaskEmpty === 'function' && isMaskEmpty()) {
+      toast(t('mask.empty'), 'error');
+      return;
+    }
+    // Compute bounding box of painted pixels in image coordinates
+    const w = cvMask.width, h = cvMask.height;
+    let data;
+    try {
+      data = ctxMask.getImageData(0, 0, w, h).data;
+    } catch (_) {
+      toast(t('mask.empty'), 'error');
+      return;
+    }
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (data[(y * w + x) * 4 + 3] > 10) {
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) { toast(t('mask.empty'), 'error'); return; }
+
+    // Pad the painted box slightly and map back to original image coords.
+    const pad = 4;
+    const box = _clampBox([
+      (minX - pad) / S.scale, (minY - pad) / S.scale,
+      (maxX + 1 + pad) / S.scale, (maxY + 1 + pad) / S.scale,
+    ]);
+
+    // OCR hint: analyze will auto-find overlapping text if we leave it blank.
+    const region = {
+      id: _evId(),
+      box,
+      ocr: '',
+      sample: null,
+      sampleUrl: null,
+      hasSample: false,
+      status: 'idle',
+      applied: null,
+    };
+    WS.regions.push(region);
+    setMode('replace');
+    _drawOverlays();
+    _refreshList();
+    await selectRegion(region.id);
+    await analyzeRegion(region);
+  }
+
+  // ═════════════════════════════════════════════════════════
+  //  Undo / compare / save / download / file open
+  // ═════════════════════════════════════════════════════════
+  async function undoStep() {
+    if (!S.sessionId) return;
+    if (!WS.undoStack.length) {
+      // Nothing replaced yet: revert with_text to inpainted / source.
+      if (!S.urls.inpainted && !S.urls.withText) { toast(t('ws.undo_empty'), 'warn'); return; }
+      try {
+        showLoading(t('ws.reverting'));
+        const r = await fetch('/api/undo-text', {
+          method:  'POST',
+          headers: {'Content-Type': 'application/json'},
+          body:    JSON.stringify({ session_id: S.sessionId }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || t('ws.undo_empty'));
+        S.urls.current = d.image_url + '?t=' + Date.now();
+        S.urls.withText = null;
+        S.urls.inpainted = null;
+        S.inpaintDone = false;
+        WS.regions.forEach(rg => { rg.status = 'idle'; rg.applied = null; });
+        await loadImageToCanvas(d.image_url);
+        showCanvasStack();
+        _drawOverlays();
+        _refreshList();
+        toast(t('ws.undo_done'), 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+      return;
+    }
+
+    const snap = WS.undoStack.pop();
+    if (snap && snap.url) {
+      S.urls.current = snap.url;
+      S.urls.withText = snap.url;
+      if (Array.isArray(snap.regions)) WS.regions = snap.regions;
+      WS.selectedId = null;
+      await loadImageToCanvas(snap.url);
+      showCanvasStack();
+      _drawOverlays();
+      _refreshList();
+      syncPropsToUI();
+      renderPreview();
+      toast(t('ws.undo_done'), 'success');
+    }
+  }
+
+  function toggleCompare() {
+    if (!S.sessionId || !S.urls.source) return;
+    WS.compare = !WS.compare;
+    const btn = $('btnCompare');
+    if (btn) {
+      btn.classList.toggle('active', WS.compare);
+      btn.textContent = WS.compare ? t('ws.edited') : t('ws.compare');
+    }
+    const url = WS.compare ? S.urls.source : (S.urls.withText || S.urls.current || S.urls.source);
+    if (url) {
+      S.urls.current = url;
+      reloadBase();
+    }
+  }
+
+  async function saveImage() {
+    if (!S.sessionId) return;
+    showLoading(t('msg.saving'));
+    try {
+      const fname = 'edited_' + String(S.sessionId).slice(0, 8) + '.png';
+      const r = await fetch('/api/save', {
+        method:  'POST',
+        headers: {'Content-Type': 'application/json'},
+        body:    JSON.stringify({ session_id: S.sessionId, filename: fname }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || t('msg.save_failed'));
+      S.downloadUrl = d.download_url;
+      S.downloadName = d.filename;
+      const dl = $('btnDownload');
+      if (dl) dl.style.display = 'inline-flex';
+      toast(t('msg.saved_to', { name: d.filename }), 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      hideLoading();
+    }
+  }
+
+  function downloadImage() {
+    if (!S.downloadUrl) return;
+    const a = document.createElement('a');
+    a.href = S.downloadUrl;
+    a.download = S.downloadName || 'edited.png';
+    a.click();
+  }
+
+  // Called by the patched handleFileSelect in editor.js after an upload.
+  function onSessionReady(file, d) {
+    WS.regions = [];
+    WS.selectedId = null;
+    WS.undoStack = [];
+    WS.pendingBox = null;
+    WS.props = null;
+    WS.compare = false;
+    WS.addMode = false;
+    _clearOverlays();
+    const fn = $('topFilename');
+    if (fn) {
+      fn.textContent = (file && file.name ? file.name + ' · ' : '') +
+        `${d.width} × ${d.height}px`;
+    }
+    const info = $('imageInfo');
+    if (info) {
+      info.textContent = `${d.width} × ${d.height}px` +
+        (file ? ` · ${(file.size / 1024).toFixed(0)} KB` : '');
+      info.classList.remove('hidden');
+    }
+    const zc = $('zoomControls');
+    if (zc) zc.classList.remove('hidden');
+    const dl = $('btnDownload');
+    if (dl) dl.style.display = 'none';
+    showPropEmpty();
+
+    // Fresh document: analyse right away so the user can click any text.
+    WS.regions = [];
+    _refreshList();
+    detectText();
+  }
+
+  function onSessionReset() {
+    WS.regions = [];
+    WS.selectedId = null;
+    WS.undoStack = [];
+    WS.pendingBox = null;
+    WS.props = null;
+    WS.compare = false;
+    WS.addMode = false;
+    _clearOverlays();
+    const fn = $('topFilename');
+    if (fn) fn.textContent = t('ws.empty_list');
+    const dl = $('btnDownload');
+    if (dl) dl.style.display = 'none';
+    showPropEmpty();
+    _refreshList();
+  }
+
+  // Called on language switch to re-render dynamic texts
+  function refreshI18n() {
+    _refreshList();
+    syncPropsToUI();
+    const lbl = $('detectBtnLabel');
+    if (lbl) lbl.textContent = t('ws.detect');
+    if (WS.compare) {
+      const btn = $('btnCompare');
+      if (btn) btn.textContent = t('ws.edited');
+    }
+  }
+
+  // ═════════════════════════════════════════════════════════
+  //  Boot
+  // ═════════════════════════════════════════════════════════
+  function init() {
+    if (WS._inited) return;
+    WS._inited = true;
+
+    // Restore model preference
+    try {
+      const saved = localStorage.getItem('ite_model');
+      const sel = $('propModel');
+      if (saved && sel) {
+        for (const opt of sel.options) if (opt.value === saved) { sel.value = saved; break; }
+      }
+    } catch (_) { /* ignore */ }
+
+    // Preload font list for the font picker
+    loadFontOptions();
+
+    // Original file input is shared by top bar + drop zone; editor.js handles it.
+    // Make the prompt textarea start empty unless the user types.
+    const txt = $('propText');
+    if (txt) {
+      txt.addEventListener('input', () => { txt.dataset.touched = '1'; });
+    }
+
+    // Esc cancels add-text-box dragging
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && WS.addMode) {
+        WS.addMode = false;
+        if (WS.dragEl) { WS.dragEl.remove(); WS.dragEl = null; }
+        cvText.style.pointerEvents = 'none';
+        cvText.style.cursor = '';
+        toast(t('ws.click_canvas'), '');
+      }
+    });
+
+    // Clear selection when clicking empty canvas in replace mode
+    const stack = $('canvasStack');
+    if (stack) {
+      stack.addEventListener('click', e => {
+        if (WS.mode !== 'replace') return;
+        if (e.target === stack || e.target.id === 'cvBase' || e.target.id === 'cvMask') {
+          if (WS.addMode) return;
+        }
+      });
+    }
+
+    // Keep overlays + preview aligned on zoom / fit
+    const _origApplyZoom = global.applyZoom;
+    if (typeof _origApplyZoom === 'function' && !_origApplyZoom._wsPatched) {
+      global.applyZoom = function () {
+        _origApplyZoom.apply(this, arguments);
+        syncOverlayPositions();
+        renderPreview();
+      };
+      global.applyZoom._wsPatched = true;
+    }
+    const _origResize = global.resizeCanvases;
+    if (typeof _origResize === 'function' && !_origResize._wsPatched) {
+      global.resizeCanvases = function () {
+        _origResize.apply(this, arguments);
+        syncOverlayPositions();
+        renderPreview();
+      };
+      global.resizeCanvases._wsPatched = true;
+    }
+
+    _refreshList();
+    if (onLangChange) onLangChange(refreshI18n);
+  }
+
+  // The template's detect button calls runAutoDetect() (legacy name).
+  function runAutoDetect() { return detectText(); }
+
+  // Export to global scope (inline onclick handlers + editor.js patches)
+  Object.assign(global, {
+    setMode,
+    detectText,
+    runAutoDetect,
+    selectRegion,
+    analyzeRegion,
+    redetectSelected,
+    showPropEditor,
+    showPropEmpty,
+    syncPropsToUI,
+    onPropInput,
+    setWeight,
+    toggleFmt,
+    setAlign,
+    chooseMatchFont,
+    saveModelPref,
+    filterFontOptions,
+    loadFontOptions,
+    renderPreview,
+    applyReplace,
+    startAddTextBox,
+    applyMaskRegion,
+    undoStep,
+    toggleCompare,
+    saveImage,
+    downloadImage,
+    onSessionReady,
+    onSessionReset,
+    refreshWorkspaceI18n: refreshI18n,
+    WS,
+    styleFromSample,
+    stylePayload,
+    _wsEsc: esc,
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+  } else {
+    init();
+  }
+})(window);

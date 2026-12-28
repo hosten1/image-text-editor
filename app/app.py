@@ -86,6 +86,8 @@ _ERRORS = {
     "sampling_failed":      ("文字采样失败：{e}", "Text sampling failed: {e}"),
     "detect_failed":        ("文字识别失败：{e}", "Text detection failed: {e}"),
     "missing_replacements": ("缺少 replacements 列表", "Missing replacements list"),
+    "missing_boxes":        ("缺少 boxes 列表", "Missing boxes list"),
+    "missing_text":         ("缺少 text 参数", "Missing text parameter"),
     "batch_missing_input":  ("需要提供 replacement_text 或 replacement_map", "replacement_text or replacement_map is required"),
     "folder_missing_path":  ("文件夹不存在：{folder}", "Folder not found: {folder}"),
     "batch_failed":         ("批量处理失败：{e}", "Batch processing failed: {e}"),
@@ -270,6 +272,7 @@ def inpaint():
         for key in ("sd_steps", "sd_strength", "sd_guidance"):
             if data.get(key) not in (None, ""):
                 inpaint_kwargs[key] = data[key]
+        # (None is never forwarded: IOPaintClient falls back to defaults.)
         iopaint.inpaint(**inpaint_kwargs)
     except Exception as e:
         log.error("IOPaint error: %s", e)
@@ -345,6 +348,15 @@ def add_text():
             align=data.get("align", "left"),
             opacity=float(data.get("opacity", 1.0)),
             fit_bbox=fit_bbox,
+            weight=data.get("weight"),
+            underline=bool(data.get("underline", False)),
+            strikethrough=bool(data.get("strikethrough", False)),
+            letter_spacing=float(data.get("letter_spacing", 0) or 0),
+            line_height=float(data.get("line_height", 0) or 0),
+            rotation=float(data.get("rotation", 0) or 0),
+            shadow=data.get("shadow"),
+            box_width=data.get("box_width"),
+            box_height=data.get("box_height"),
         )
     except Exception as e:
         log.error("Text overlay error: %s", e)
@@ -355,14 +367,20 @@ def add_text():
 
 @app.post("/api/undo-text")
 def undo_text():
-    """Revert with_text.png back to the inpainted base."""
+    """Revert with_text.png back to the inpainted base (or the source)."""
     data = request.get_json(force=True)
     session_id = data.get("session_id")
     if not session_id:
         return _err("missing_session", 400)
 
     sess = _session_path(session_id)
-    # Check what base to revert to
+    # Drop the composed result so /api/save falls back to the stage below.
+    wt = sess / "with_text.png"
+    if wt.exists():
+        try:
+            wt.unlink()
+        except OSError:
+            pass
     if (sess / "inpainted.png").exists():
         return jsonify({"image_url": f"/api/session/{session_id}/inpainted.png"})
     return jsonify({"image_url": f"/api/session/{session_id}/source.png"})
@@ -595,6 +613,115 @@ def sample_text():
     })
 
 
+@app.post("/api/analyze-text")
+def analyze_text():
+    """
+    Analyze one or more text regions in the session's source image and
+    return the detected typography state for each region.
+
+    This is the "click a text → know its font/color/size/state" endpoint
+    used by the new single-click replace workflow. It does NOT inpaint
+    anything — it only samples the original pixels.
+
+    Body (JSON):
+      session_id : str
+      boxes      : [[x0,y0,x1,y1], …]   # optional
+      box        : [x0,y0,x1,y1]        # optional single-box form
+      ocr        : [str, …]             # optional per-box OCR hints
+
+    Returns:
+      results: [{
+        box, bbox, mask_bbox, sample_url,
+        color, bg_color, font_size, bold, weight, italic,
+        underline, strikethrough, is_serif,
+        rotation, letter_spacing, line_height,
+        stroke_width, stroke_color, shadow,
+        best_family, matches, ocr_text
+      }, …]
+    """
+    data       = request.get_json(force=True)
+    session_id = data.get("session_id")
+    if not session_id:
+        return _err("missing_session", 400)
+
+    sess = _session_path(session_id)
+    src  = sess / "source.png"
+    if not src.exists():
+        return _err("missing_source", 404)
+
+    boxes = data.get("boxes")
+    if data.get("box") and isinstance(data.get("box"), list):
+        boxes = [data.get("box")]
+    if not boxes or not isinstance(boxes, list):
+        return _err("missing_boxes", 400)
+
+    hints = data.get("ocr") or []
+    from PIL import Image as _PIL_Image
+    import numpy as _np
+    from mask_utils import refine_box_to_mask
+
+    img_rgb = _np.array(_PIL_Image.open(src).convert("RGB"))
+    H, W = img_rgb.shape[:2]
+
+    results = []
+    for idx, b in enumerate(boxes):
+        if not (isinstance(b, (list, tuple)) and len(b) == 4):
+            continue
+        x0, y0, x1, y1 = [int(v) for v in b]
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(W, x1), min(H, y1)
+        if x1 <= x0 or y1 <= y0:
+            continue
+
+        mask = refine_box_to_mask(img_rgb, [x0, y0, x1, y1], dilate=2)
+        if not mask.any():
+            mask[y0:y1, x0:x1] = 255
+        mask_path = sess / f"an_mask_{idx}.png"
+        _PIL_Image.fromarray(mask).save(mask_path)
+
+        hint = ""
+        if isinstance(hints, list) and idx < len(hints) and hints[idx]:
+            hint = str(hints[idx])
+        if not hint:
+            # Find the OCR text that overlaps this box the most.
+            try:
+                best_t, best_cov = "", 0.0
+                for ln in sampler.local_ocr.detect_lines(src):
+                    bx0, by0, bx1, by1 = ln["bbox"]
+                    ix0, iy0 = max(bx0, x0), max(by0, y0)
+                    ix1, iy1 = min(bx1, x1), min(by1, y1)
+                    if ix1 <= ix0 or iy1 <= iy0:
+                        continue
+                    cov = (ix1 - ix0) * (iy1 - iy0) / float(
+                        max(1, (bx1 - bx0) * (by1 - by0)))
+                    if cov > best_cov:
+                        best_cov, best_t = cov, ln["text"]
+                if best_cov >= 0.35:
+                    hint = best_t
+            except Exception as e:
+                log.debug("analyze_text OCR overlap failed: %s", e)
+
+        try:
+            info = sampler.sample(
+                source_path=src,
+                mask_path=mask_path,
+                sample_out=sess / f"text_sample_{idx}.png",
+                n_font_matches=5,
+                ocr_hint=hint,
+            )
+        except Exception as e:
+            log.error("Analyze box %d failed: %s", idx, e)
+            info = dict(sampler._empty_result())
+
+        results.append({
+            "box": [x0, y0, x1, y1],
+            "sample_url": f"/api/session/{session_id}/text_sample_{idx}.png",
+            **info,
+        })
+
+    return jsonify({"results": results, "count": len(results)})
+
+
 @app.get("/api/fonts")
 def list_fonts():
     """Return list of available system fonts."""
@@ -711,13 +838,15 @@ def auto_replace():
     src_img = _PIL_Image.open(src).convert("RGBA")
     W, H    = src_img.size
 
-    # Build a combined mask from the replacement boxes
-    m_arr = _np.zeros((H, W), dtype=_np.uint8)
+    # Build a combined STROKE-LEVEL mask from the replacement boxes
+    from mask_utils import boxes_to_mask
+    src_rgb = _np.array(src_img.convert("RGB"))
+    box_list = []
     for rep in replacements:
         b = rep.get("box", [])
         if len(b) == 4:
-            x0, y0, x1, y1 = int(b[0]), int(b[1]), int(b[2]), int(b[3])
-            m_arr[max(0,y0):min(H,y1), max(0,x0):min(W,x1)] = 255
+            box_list.append([int(v) for v in b])
+    m_arr = boxes_to_mask(src_rgb, box_list, dilate=2)
     _PIL_Image.fromarray(m_arr).save(mask_path)
 
     # Inpaint
@@ -750,10 +879,12 @@ def auto_replace():
         bw = max(1, x1 - x0)
         bh = max(1, y1 - y0)
 
-        # Per-region mask
+        # Per-region STROKE mask (only the text pixels get restored/blended)
         reg_mask = sess / f"reg_mask_{idx}.png"
-        rm = _np.zeros((H, W), dtype=_np.uint8)
-        rm[max(0,y0):min(H,y1), max(0,x0):min(W,x1)] = 255
+        rm = boxes_to_mask(src_rgb, [[x0, y0, x1, y1]], dilate=2)
+        if not rm.any():
+            rm = _np.zeros((H, W), dtype=_np.uint8)
+            rm[max(0, y0):min(H, y1), max(0, x0):min(W, x1)] = 255
         _PIL_Image.fromarray(rm).save(reg_mask)
 
         # Font sample from original source
@@ -763,19 +894,31 @@ def auto_replace():
                 source_path = src,
                 mask_path   = reg_mask,
                 sample_out  = sess / f"adv_sample_{idx}.png",
+                ocr_hint    = rep.get("ocr_text", ""),
             )
         except Exception as e:
             log.warning("Font sample failed region %d: %s", idx, e)
 
-        font_family = sample.get("best_family", "") if sample else ""
+        font_family = rep.get("font_family") or (
+            sample.get("best_family", "") if sample else "")
         font_size   = font_size_ov or rep.get("font_size") or (
             sample.get("font_size", max(8, bh)) if sample else max(8, bh)
         )
         color       = color_ov or rep.get("color") or (
             sample.get("color", "#000000") if sample else "#000000"
         )
-        bold        = sample.get("bold",   False) if sample else False
-        italic      = sample.get("italic", False) if sample else False
+        bold        = rep.get("bold", sample.get("bold", False) if sample else False)
+        italic      = rep.get("italic", sample.get("italic", False) if sample else False)
+        weight      = rep.get("weight", sample.get("weight", 400) if sample else 400)
+        underline   = rep.get("underline", sample.get("underline", False) if sample else False)
+        strike      = rep.get("strikethrough",
+                              sample.get("strikethrough", False) if sample else False)
+        tracking    = rep.get("letter_spacing",
+                              sample.get("letter_spacing", 0) if sample else 0)
+        line_h      = rep.get("line_height",
+                              sample.get("line_height", 1.2) if sample else 1.2)
+        rotation    = rep.get("rotation", sample.get("rotation", 0) if sample else 0)
+        shadow      = rep.get("shadow", sample.get("shadow") if sample else None)
 
         text_layer = sess / f"adv_layer_{idx}.png"
         merged_out = sess / f"adv_merged_{idx}.png"
@@ -796,6 +939,15 @@ def auto_replace():
                 align       = "left",
                 opacity     = 1.0,
                 fit_bbox    = (x0, y0, x1, y1),
+                weight      = weight,
+                underline   = underline,
+                strikethrough = strike,
+                letter_spacing = tracking,
+                line_height = line_h,
+                rotation    = rotation,
+                shadow      = shadow,
+                box_width   = bw,
+                box_height  = bh,
             )
             blender.blend(
                 base_path        = current_base,
@@ -820,6 +972,198 @@ def auto_replace():
     return jsonify({
         "image_url": f"/api/session/{session_id}/with_text.png",
         "results":   results,
+    })
+
+
+@app.post("/api/replace-region")
+def replace_region():
+    """
+    One-click text replacement for a single selected region — the core of
+    the click-to-replace workflow.
+
+    Instead of "paint mask → inpaint background → add text", the client
+    sends the box of the text the user picked and the replacement text.
+    The server:
+      1. builds a stroke-level mask inside the box (auto positioned),
+      2. inpaints only those strokes (no background smearing),
+      3. samples the original typography state (font / color / size /
+         weight / italic / decorations / spacing / rotation / shadow),
+      4. renders the replacement text with that state (or overrides),
+      5. returns the new image + the applied style.
+
+    Body (JSON):
+      session_id : str
+      box        : [x0,y0,x1,y1]          # original text region
+      text       : str                    # replacement text
+      ocr_text   : str                     # original text (optional hint)
+      source     : "source" | "current"    # which base to work from
+                                           # (default "source")
+      model      : str                     # inpaint model (default lama)
+      prompt     : str                     # optional positive prompt
+      style      : { ... }                 # overrides for sampled style
+      auto_fit   : bool                    # fit text to the box (default true)
+      save_stage : str                     # filename of the working stage
+                                           # (default "result.png")
+
+    Returns:
+      image_url  : URL of the updated working image
+      sample     : the analyzed style dict
+      applied    : the style actually used for rendering
+      mask_url   : URL of the stroke mask used
+    """
+    data       = request.get_json(force=True)
+    session_id = data.get("session_id")
+    box        = data.get("box")
+    text       = data.get("text")
+    if not session_id:
+        return _err("missing_session", 400)
+    if not (isinstance(box, (list, tuple)) and len(box) == 4):
+        return _err("missing_boxes", 400)
+    if text is None:
+        return _err("missing_text", 400)
+
+    sess = _session_path(session_id)
+    src  = sess / "source.png"
+    if not src.exists():
+        return _err("missing_source", 404)
+
+    # Base image: the latest working image by default (so successive single
+    # region replacements accumulate), or explicitly the original source.
+    base_name = data.get("source", "current")
+    if base_name == "source":
+        base_path = src
+    else:
+        cand = sess / "with_text.png"
+        if not cand.exists():
+            cand = sess / "inpainted.png"
+        base_path = cand if cand.exists() else src
+
+    x0, y0, x1, y1 = [int(v) for v in box]
+    from PIL import Image as _PIL_Image
+    import numpy as _np
+    import shutil as _shutil
+    from mask_utils import refine_box_to_mask
+
+    src_rgb = _np.array(_PIL_Image.open(src).convert("RGB"))
+    H, W = src_rgb.shape[:2]
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(W, x1), min(H, y1)
+    if x1 <= x0 or y1 <= y0:
+        return _err("missing_boxes", 400)
+
+    # 1) Stroke-level mask inside the box (auto positioned) — computed from
+    #    the base we are about to inpaint so repeated edits stay consistent.
+    try:
+        base_rgb = _np.array(_PIL_Image.open(base_path).convert("RGB"))
+    except Exception:
+        base_rgb = src_rgb
+    mask = refine_box_to_mask(base_rgb, [x0, y0, x1, y1], dilate=2)
+    if not mask.any():
+        mask[y0:y1, x0:x1] = 255
+    mask_path = sess / "region_mask.png"
+    _PIL_Image.fromarray(mask).save(mask_path)
+
+    # 2) Sample original typography state from the SOURCE pixels
+    try:
+        sample = sampler.sample(
+            source_path=src,
+            mask_path=mask_path,
+            sample_out=sess / "region_sample.png",
+            ocr_hint=str(data.get("ocr_text") or ""),
+        )
+    except Exception as e:
+        log.warning("replace-region sample failed: %s", e)
+        sample = dict(sampler._empty_result())
+
+    # 3) Inpaint only the strokes
+    inpainted = sess / "inpainted.png"
+    model = data.get("model", "lama")
+    try:
+        inpaint_kw = dict(
+            image_path=base_path,
+            mask_path=mask_path,
+            output_path=inpainted,
+            model=model,
+            prompt=data.get("prompt") or "seamless background texture, no text",
+            negative_prompt=data.get("negative_prompt") or "text, letters, watermark",
+        )
+        for key in ("sd_steps", "sd_strength", "sd_guidance"):
+            if data.get(key) not in (None, ""):
+                inpaint_kw[key] = data[key]
+        iopaint.inpaint(**inpaint_kw)
+    except Exception as e:
+        log.error("replace-region inpaint failed: %s", e)
+        _shutil.copy2(base_path, inpainted)
+
+    # 4) Merge sampled style + overrides
+    style_in = data.get("style") or {}
+    applied = {
+        "font_family": style_in.get("font_family") or sample.get("best_family", ""),
+        "color": style_in.get("color") or sample.get("color", "#000000"),
+        "font_size": int(style_in.get("font_size") or sample.get("font_size", 48)),
+        "bold": bool(style_in.get("bold", sample.get("bold", False))),
+        "italic": bool(style_in.get("italic", sample.get("italic", False))),
+        "weight": int(style_in.get("weight") or sample.get("weight", 400)),
+        "underline": bool(style_in.get("underline", sample.get("underline", False))),
+        "strikethrough": bool(style_in.get("strikethrough",
+                                            sample.get("strikethrough", False))),
+        "letter_spacing": float(style_in.get("letter_spacing",
+                                             sample.get("letter_spacing", 0) or 0)),
+        "line_height": float(style_in.get("line_height",
+                                          sample.get("line_height", 1.2) or 1.2)),
+        "rotation": float(style_in.get("rotation", sample.get("rotation", 0) or 0)),
+        "stroke_width": int(style_in.get("stroke_width",
+                                         sample.get("stroke_width", 0) or 0)),
+        "stroke_color": style_in.get("stroke_color") or sample.get("stroke_color", "#ffffff"),
+        "shadow": style_in.get("shadow", sample.get("shadow")),
+        "align": style_in.get("align", "left"),
+        "opacity": float(style_in.get("opacity", 1.0)),
+    }
+
+    auto_fit = bool(data.get("auto_fit", True))
+    out_path = sess / (data.get("save_stage") or "result.png")
+
+    # Keep the inpainted base for later undo, then render text on top.
+    stage_base = sess / "_stage_base.png"
+    _shutil.copy2(inpainted, stage_base)
+
+    try:
+        text_tool.add_text(
+            source_path=stage_base,
+            output_path=out_path,
+            text=str(text),
+            x=x0, y=y0,
+            font_size=applied["font_size"],
+            font_family=applied["font_family"],
+            color=applied["color"],
+            bold=applied["bold"],
+            italic=applied["italic"],
+            stroke_width=applied["stroke_width"],
+            stroke_color=applied["stroke_color"],
+            align=applied["align"],
+            opacity=applied["opacity"],
+            fit_bbox=(x0, y0, x1, y1) if auto_fit else None,
+            weight=applied["weight"],
+            underline=applied["underline"],
+            strikethrough=applied["strikethrough"],
+            letter_spacing=applied["letter_spacing"],
+            line_height=applied["line_height"],
+            rotation=applied["rotation"],
+            shadow=applied["shadow"],
+            box_width=(x1 - x0) if auto_fit else None,
+            box_height=(y1 - y0) if auto_fit else None,
+        )
+    except Exception as e:
+        log.error("replace-region render failed: %s", e)
+        return _err("text_overlay_failed", 500, e=e)
+
+    _shutil.copy2(out_path, sess / "with_text.png")
+
+    return jsonify({
+        "image_url": f"/api/session/{session_id}/{out_path.name}",
+        "mask_url":  f"/api/session/{session_id}/region_mask.png",
+        "sample":    sample,
+        "applied":   applied,
     })
 
 

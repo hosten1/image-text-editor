@@ -98,6 +98,14 @@ class IOPaintClient:
         Call IOPaint and save the result to output_path.
         Retries once if the server is temporarily busy.
         """
+        # None / empty must fall back to the defaults — IOPaint's schema
+        # rejects null for sd_steps / sd_strength / sd_guidance_scale (422).
+        sd_steps    = 25   if sd_steps    in (None, "") else int(sd_steps)
+        sd_guidance = 7.5  if sd_guidance in (None, "") else float(sd_guidance)
+        sd_strength = 1.0  if sd_strength in (None, "") else float(sd_strength)
+        prompt          = prompt or "seamless background texture"
+        negative_prompt = negative_prompt or "text, watermark, letters, words"
+
         # Honour the requested model (best-effort runtime switch).
         self.ensure_model(model)
 
