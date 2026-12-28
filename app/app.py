@@ -1143,6 +1143,20 @@ def replace_region():
     auto_fit = bool(data.get("auto_fit", True))
     out_path = sess / (data.get("save_stage") or "result.png")
 
+    # Manual placement (auto_fit off): the UI's X / Y override the box origin
+    # so dragging the position fields on the right actually moves the text.
+    draw_x, draw_y = x0, y0
+    if not auto_fit:
+        try:
+            if data.get("x") is not None:
+                draw_x = int(round(float(data["x"])))
+            if data.get("y") is not None:
+                draw_y = int(round(float(data["y"])))
+        except (TypeError, ValueError):
+            pass
+    applied["x"] = draw_x
+    applied["y"] = draw_y
+
     # Echo the sampled core glyph height — the UI preview uses it to mirror
     # height-first auto-fit even before the backend render.
     if sample.get("actual_core_h"):
@@ -1183,7 +1197,7 @@ def replace_region():
             source_path=stage_base,
             output_path=out_path,
             text=str(text),
-            x=x0, y=y0,
+            x=draw_x, y=draw_y,
             font_size=applied["font_size"],
             font_family=applied["font_family"],
             color=applied["color"],

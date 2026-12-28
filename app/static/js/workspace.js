@@ -29,6 +29,7 @@
     undoStack:    [],          // [{ url, regions }]
     compare:      false,       // legacy flag (kept for compatibility; use viewMode)
     viewMode:     'result',    // 'result' (replaced image) | 'original' (source image)
+    previewDirty: false,       // true after the user edits style/text since the last apply
     busy:         false,
     addMode:      false,       // waiting for the user to drag a new text box
     _inited:      false,
@@ -363,7 +364,10 @@
   async function selectRegion(id) {
     const rg = WS.regions.find(r => r.id === id);
     if (!rg) return;
-    _ensureResultView();
+    // Keep whichever view the user is in: in the "original" view the live
+    // preview is overlaid on the original text so the replacement can be
+    // aligned against it; in the "result" view it sits over the result.
+    WS.previewDirty = false;
     WS.selectedId = id;
 
     WS.overlayEls.forEach((el, k) => el.classList.toggle('selected', k === id));
@@ -374,8 +378,10 @@
       ? Object.assign({}, styleFromSample(rg.sample || {}),
                       rg.applied ? _styleFromApplied(rg.applied) : {})
       : styleFromSample(rg.sample);
-    WS.props.x = rg.box[0];
-    WS.props.y = rg.box[1];
+    // Restore the manual position actually used by the last Apply, else the
+    // box origin (auto-fit positions inside the box anyway).
+    WS.props.x = (rg.applied && rg.applied.x !== undefined) ? +rg.applied.x : rg.box[0];
+    WS.props.y = (rg.applied && rg.applied.y !== undefined) ? +rg.applied.y : rg.box[1];
 
     showPropEditor(rg);
     renderPreview();
@@ -410,6 +416,8 @@
       st.shadow_blur = a.shadow.blur;
       st.shadow_color = a.shadow.color;
     }
+    if (a.x !== undefined && a.x !== null) st.x = +a.x;
+    if (a.y !== undefined && a.y !== null) st.y = +a.y;
     return st;
   }
 
@@ -446,7 +454,7 @@
         WS.props.y = rg.box[1];
         showPropEditor(rg);
         renderPreview();
-      } else if (WS.viewMode === 'result') {
+      } else {
         renderPreview();
       }
     } catch (err) {
@@ -511,7 +519,9 @@
     if (ed) ed.classList.add('hidden');
     const cur = $('textCursor');
     if (cur) cur.classList.add('hidden');
+    WS.previewDirty = false;
     if (ctxText && cvText) ctxText.clearRect(0, 0, cvText.width, cvText.height);
+    if (cvText && !WS.addMode) cvText.classList.add('hidden');
   }
 
   function syncPropsToUI() {
@@ -628,9 +638,25 @@
   }
 
   // ── Property mutation ────────────────────────────────────
+  // Manual size / position edits must visibly win over auto-fit: turn the
+  // "自动适配位置与字号" switch off so the live preview (and the next Apply)
+  // uses the values the user just picked instead of the fitted ones.
+  function _manualOverrideAutoFit() {
+    const chk = $('chkAutoFit');
+    if (!chk || !chk.checked) return;
+    chk.checked = false;
+    toast(t('ws.autofit_off'), '');
+  }
+
+  function onAutoFitChange() {
+    WS.previewDirty = true;
+    renderPreview();
+  }
+
   function onPropInput(field, value) {
     if (!WS.props) WS.props = Object.assign({}, DEFAULT_STYLE);
-    _ensureResultView();
+    // Edits stay in the current view and refresh the live preview at once.
+    WS.previewDirty = true;
     const p = WS.props;
     switch (field) {
       case 'text': {
@@ -640,7 +666,8 @@
       }
       case 'font_family':    p.font_family = value || ''; break;
       case 'color':          p.color = _normColor(value, '#000000'); break;
-      case 'font_size':      p.font_size = _clamp(+value || 48, 6, 400); break;
+      case 'font_size':      p.font_size = _clamp(+value || 48, 6, 400);
+                             _manualOverrideAutoFit(); break;
       case 'weight':         p.weight = +value || 400; break;
       case 'letter_spacing': p.letter_spacing = +value || 0; break;
       case 'line_height':    p.line_height = _clamp(+value || 1.2, 0.5, 3.5); break;
@@ -653,8 +680,8 @@
       case 'shadow_y':       p.shadow_y = +value || 0; break;
       case 'shadow_blur':    p.shadow_blur = _clamp(+value || 0, 0, 30); break;
       case 'shadow_color':   p.shadow_color = _normColor(value, '#000000'); break;
-      case 'x':              p.x = +value || 0; break;
-      case 'y':              p.y = +value || 0; break;
+      case 'x':              p.x = +value || 0; _manualOverrideAutoFit(); break;
+      case 'y':              p.y = +value || 0; _manualOverrideAutoFit(); break;
       case 'align':          p.align = value || 'left'; break;
       default: break;
     }
@@ -665,7 +692,7 @@
 
   function setWeight(w) {
     if (!WS.props) return;
-    _ensureResultView();
+    WS.previewDirty = true;
     WS.props.weight = +w;
     // keep italic etc. untouched
     syncPropsToUI();
@@ -674,7 +701,7 @@
 
   function toggleFmt(which) {
     if (!WS.props) return;
-    _ensureResultView();
+    WS.previewDirty = true;
     if (which === 'bold') {
       WS.props.weight = (parseInt(WS.props.weight, 10) || 400) >= 600 ? 400 : 700;
     } else {
@@ -686,7 +713,7 @@
 
   function setAlign(a) {
     if (!WS.props) return;
-    _ensureResultView();
+    WS.previewDirty = true;
     WS.props.align = a;
     syncPropsToUI();
     renderPreview();
@@ -694,7 +721,7 @@
 
   function chooseMatchFont(family) {
     if (!WS.props) return;
-    _ensureResultView();
+    WS.previewDirty = true;
     WS.props.font_family = family;
     syncPropsToUI();
     renderPreview();
@@ -745,33 +772,45 @@
   // ═════════════════════════════════════════════════════════
   function renderPreview() {
     if (!cvText || !ctxText || !S.sessionId) return;
-    if (!WS.props) return;
     const p = WS.props;
     const txtEl = $('propText');
     const text = txtEl ? txtEl.value : '';
+    const rg = WS.regions.find(r => r.id === WS.selectedId);
     ctxText.clearRect(0, 0, cvText.width, cvText.height);
-    // While looking at the original image the live preview text is hidden
-    // so the user sees the real pre-replacement text undisturbed.
-    if (WS.viewMode === 'original' && !WS.addMode) {
+
+    // The live preview is drawn on top of whatever cvBase shows:
+    //   · "result" view   → the replaced / current stage image
+    //   · "original" view → the original image, so the replacement text is
+    //     overlaid on the original text for comparison and alignment
+    // In the result view an already-applied region is baked into the base
+    // bitmap; drawing an identical preview over it would double the glyph
+    // edges, so there we only draw once the user edits something.
+    const baked = !!(rg && rg.status === 'applied' && rg.applied);
+    const editable = !!p && !!text && (!!rg || WS.addMode);
+    const wantPreview = editable && (
+      WS.viewMode === 'original' || WS.addMode || !baked || WS.previewDirty
+    );
+    if (!wantPreview) {
       const cur0 = $('textCursor');
       if (cur0) cur0.classList.add('hidden');
+      // Keep the layer around while the user drags a new text box.
+      if (!WS.addMode) cvText.classList.add('hidden');
       return;
     }
-    if (!text) {
-      const cur = $('textCursor');
-      if (cur) cur.classList.add('hidden');
-      return;
-    }
+    // Make the preview layer visible (the template ships it hidden and it
+    // used to be un-hidden only when adding a new text box).
+    cvText.classList.remove('hidden');
 
     const sc = S.scale;
     const fs = Math.max(4, p.font_size * sc);
     const chk = $('chkAutoFit');
     const autoFit = chk ? chk.checked : true;
 
-    // Determine draw origin
-    const rg = WS.regions.find(r => r.id === WS.selectedId);
+    // Determine draw origin.  The box is only used in auto-fit mode: with
+    // auto-fit off the backend has no box_width either, so alignment is
+    // relative to the widest line instead (see alignW below).
     let boxW = null, boxH = null;
-    if (rg && rg.box) {
+    if (rg && rg.box && autoFit) {
       boxW = (rg.box[2] - rg.box[0]) * sc;
       boxH = (rg.box[3] - rg.box[1]) * sc;
     }
@@ -875,8 +914,10 @@
       baseX = rg.box[0] * sc;
       baseY = rg.box[1] * sc + Math.max(0, (boxH - blockH) / 2);
     } else if (rg && rg.box && !autoFit) {
-      baseX = (p.x || rg.box[0]) * sc;
-      baseY = (p.y || rg.box[1]) * sc;
+      const px = Number.isFinite(+p.x) ? +p.x : rg.box[0];
+      const py = Number.isFinite(+p.y) ? +p.y : rg.box[1];
+      baseX = px * sc;
+      baseY = py * sc;
     }
 
     // Width measured at the effective font size (and squeezed width).
@@ -932,12 +973,13 @@
         ctxText.translate(-cx, -cy);
       }
       const sqInv = squeeze < 0.999 ? squeeze : 1;
+      const alignW = boxW || maxW;
       lines.forEach((ln, i) => {
         let x = baseX + sx;
         // Alignment offsets are computed in the pre-squeeze space (the
         // ctx.scale above maps them into squeezed canvas coordinates).
-        if (p.align === 'center' && boxW) x += (boxW / sqInv - lineW(ln)) / 2;
-        if (p.align === 'right' && boxW) x += boxW / sqInv - lineW(ln);
+        if (p.align === 'center' && alignW) x += (alignW / sqInv - lineW(ln)) / 2;
+        if (p.align === 'right' && alignW) x += alignW / sqInv - lineW(ln);
         const y = baseY + i * lineHfinal + sy;
         // Fixed-advance grid: centre each glyph in its cell and condense
         // only glyphs wider than the cell (mirrors _draw_cell_line).  Runs
@@ -1001,11 +1043,12 @@
         ctxText.scale(sqInvD, 1);
         ctxText.translate(-baseX, 0);
       }
+      const alignW = boxW || maxW;
       lines.forEach((ln, i) => {
         const lw = lineW(ln);
         let x = baseX;
-        if (p.align === 'center' && boxW) x += (boxW / sqInvD - lw) / 2;
-        if (p.align === 'right' && boxW) x += boxW / sqInvD - lw;
+        if (p.align === 'center' && alignW) x += (alignW / sqInvD - lw) / 2;
+        if (p.align === 'right' && alignW) x += alignW / sqInvD - lw;
         const y = baseY + i * lineHfinal;
         if (p.underline) {
           const uy = y + effFs * 1.02;
@@ -1063,6 +1106,9 @@
         box:        rg.box,
         text:       text,
         ocr_text:   rg.ocr || '',
+        // Manual placement (auto_fit off) uses the edited X / Y.
+        x:          Math.round(p.x || rg.box[0]),
+        y:          Math.round(p.y || rg.box[1]),
         // 'current' = latest stage (with_text → inpainted → source) so
         // consecutive replacements stack instead of resetting to source.
         source:     'current',
@@ -1099,6 +1145,7 @@
 
       WS.viewMode = 'result';
       WS.compare = false;
+      WS.previewDirty = false;   // the new result already has the text baked in
       await loadImageToCanvas(d.image_url);
       showCanvasStack();
       _drawOverlays();
@@ -1172,7 +1219,9 @@
         sampleUrl: null,
         hasSample: true,
         status: 'applied',
-        applied: Object.assign(stylePayload(p), d.rendered || {}),
+        applied: Object.assign(stylePayload(p), d.rendered || {},
+                               { x: Math.round(p.x || WS.pendingBox[0]),
+                                 y: Math.round(p.y || WS.pendingBox[1]) }),
         isNew: true,
       };
       WS.regions.push(region);
@@ -1181,6 +1230,7 @@
 
       WS.viewMode = 'result';
       WS.compare = false;
+      WS.previewDirty = false;   // the new result already has the text baked in
       await loadImageToCanvas(d.image_url);
       showCanvasStack();
       _drawOverlays();
@@ -1204,6 +1254,7 @@
   function startAddTextBox() {
     if (!S.sessionId) { toast(t('msg.upload_first'), 'error'); return; }
     _ensureResultView();
+    WS.previewDirty = true;
     // Deselect current region; the user drags a fresh box on the canvas.
     WS.selectedId = null;
     WS.addMode = true;
@@ -1408,6 +1459,7 @@
         WS.regions.forEach(rg => { rg.status = 'idle'; rg.applied = null; });
         WS.viewMode = 'result';
         WS.compare = false;
+        WS.previewDirty = false;
         await loadImageToCanvas(d.image_url);
         showCanvasStack();
         _drawOverlays();
@@ -1430,6 +1482,7 @@
       WS.selectedId = null;
       WS.viewMode = 'result';
       WS.compare = false;
+      WS.previewDirty = false;
       await loadImageToCanvas(snap.url);
       showCanvasStack();
       _drawOverlays();
@@ -1494,8 +1547,9 @@
     renderPreview();
   }
 
-  // Any edit to the style/text implicitly goes back to the result view so
-  // the live preview is visible again.
+  // Style edits no longer force the result view: they stay in whatever view
+  // the user is in and redraw the live preview (see renderPreview). Only
+  // starting a brand-new text box needs the result image on cvBase.
   function _ensureResultView() {
     if (WS.viewMode !== 'original') return;
     WS.viewMode = 'result';
@@ -1705,6 +1759,7 @@
     showPropEmpty,
     syncPropsToUI,
     onPropInput,
+    onAutoFitChange,
     setWeight,
     toggleFmt,
     setAlign,

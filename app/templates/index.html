@@ -248,7 +248,7 @@
                   title="查看替换后的整体效果" aria-pressed="true">👁 预览替换效果</button>
           <button class="pill-btn view-btn" id="btnViewOriginal" onclick="setViewMode('original')"
                   data-i18n="ws.view_original" data-i18n-title="ws.view_original_tip"
-                  title="查看替换前的原图文字" aria-pressed="false">🖼 显示原文字</button>
+                  title="查看替换前的原图文字（替换文字叠加显示在原文字上方）" aria-pressed="false">🖼 显示原文字</button>
         </div>
         <div class="ws-bottombar-right">
           <span id="imageInfo" class="ws-img-info hidden"></span>
@@ -296,7 +296,7 @@
             <div class="field">
               <label>&nbsp;</label>
               <label class="checkbox-label">
-                <input type="checkbox" id="chkAutoFit" checked>
+                <input type="checkbox" id="chkAutoFit" checked onchange="onAutoFitChange()">
                 <span data-i18n="ws.auto_fit">自动适配位置与字号</span>
               </label>
             </div>

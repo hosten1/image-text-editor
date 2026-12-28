@@ -428,3 +428,36 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 - 视觉：`temp/compare_50mmHg.png`（4× 放大对比：上原图 `130/90mmHg`，下新结果 `110/50mmHg`）——`50`、`mm`、`Hg` 形态与原文一致。`/tmp/oldnew.png` 三行对比（原图 / 旧方案 / 新结果）可看出旧方案 `H/mm` 明显偏宽、数字偏窄。
 - 测试：`tests/test_font_state.py` 新增 5 项（`test_cell_width_detects_monospace_halfwidth_line`、`test_cell_width_rejects_proportional_fonts`、`test_cell_fit_keeps_digits_uncompressed_and_caps_letters`、`test_edge_soften_capped_for_cell_render`等）；全量 **81 passed**（基线 77），`node --check workspace.js` 通过。
 - 未做/已知：默认字体仍选 `Baskerville`（NCC 0.875）——半角等宽原图的 H/0 比例无法由任何比例字体天然满足，靠 cell-fit 在渲染期把 H/m 收进格内即可，视觉已验证；若想更贴近原文可选 Times New Roman（整行/后缀相关度 0.559/0.688 均高于 Baskerville 的 0.455/0.591），但需改 NCC 评分体系（如共享 glyph 排序或 H/0 宽比惩罚），留待后续。
+
+---
+
+## 13. 第六轮修复：显示原文字时叠加替换文字 + 右侧调参实时反映（2026-12-28）
+
+### 13.1 用户反馈与根因
+- 用户反馈：“如果选择了显示原文字，那要替换的文字在原文字上面显示，并且右侧的参数调整应该是实时的反映到效果图上，”
+- **根因一（original 视图主动隐藏预览）**：`workspace.js renderPreview()` 开头有 `if (WS.viewMode === 'original' && !WS.addMode) { 清空并 return; }`，切到「显示原文字」后实时预览层被清空，替换文字不会画在原文字上方。
+- **根因二（预览层一直是 display:none）**：模板 `index.html` 的 `<canvas id="cvText" class="cv-overlay hidden">` 初始带 `hidden`（`.hidden{display:none!important}`），全仓只有 `startAddTextBox()` 和旧流程 `editor.js activateTextTool()` 会移除它，`renderPreview()` 本身从不解除 `hidden`。因此点选替换流程里右侧调参**从未**在画布上实时显示过（只有“应用替换”后才能看到结果）。
+- **根因三（调参强制跳回 result 视图）**：`onPropInput` / `setWeight` / `toggleFmt` / `setAlign` / `chooseMatchFont` / `selectRegion` 开头都调用 `_ensureResultView()`，在 original 视图下改任何参数都会强制切回结果图，无法边看原文字边调。
+- **根因四（自动适配吞掉字号/位置）**：`自动适配位置与字号`（默认勾选）下，预览和后端都以 box 尺寸拟合字号、忽略 `x/y`，拖「字号」「X/Y」滑块画面完全不动；`chkAutoFit` 也没有 `onchange`，勾选切换不触发重绘。
+- **根因五（已替换区域在 result 视图会重影）**：result 视图的底图 `with_text.png` 已烘焙替换文字；若实时预览无条件叠加，PIL 与 Canvas 的基线/字宽略有差异会画出双边缘重影，所以需要在“未修改”时隐藏预览。
+
+### 13.2 修复（`app/static/js/workspace.js` 为主）
+- **`renderPreview()` 重写开头**：
+  - 两种视图都绘制预览：result 视图叠在替换后/当前底图上；original 视图叠在原图（原文字）上方，满足“替换的文字在原文字上面显示”。
+  - 有内容要画时 `cvText.classList.remove('hidden')` 真正显示预览层；无内容/未选中时清空并 `hidden`（`addMode` 拖框期间保持可见作拖拽层）。
+  - 新增 `WS.previewDirty`（最近一次应用后是否被用户改过）：`baked = rg.status==='applied' && rg.applied`，result 视图下 `!baked || previewDirty` 才画；应用成功后 `previewDirty=false` → 结果图干净无重影，用户一改参数 `previewDirty=true` → 立即显示实时预览。
+  - 未选中区域（如 undo 后 `selectedId=null`）不再用残留 `WS.props` 在旧位置画预览。
+- **调参不再跳视图**：`onPropInput` / `setWeight` / `toggleFmt` / `setAlign` / `chooseMatchFont` / `selectRegion` 删除 `_ensureResultView()` 调用（该函数仅保留给 `startAddTextBox()` 新增文本框时用），改为置 `WS.previewDirty = true` 后 `renderPreview()`，在 original 视图下改字体/颜色/粗细/斜体/下划线/删除线/字距/行高/旋转/描边/阴影/透明度/对齐/X/Y 都保持原视图并实时重绘。
+- **手动字号/位置优先于自动适配**：新增 `_manualOverrideAutoFit()`，`onPropInput` 改 `font_size` / `x` / `y` 时自动取消勾选 `chkAutoFit`（并 toast `ws.autofit_off`），使预览与下一次应用都按手动值；新增 `onAutoFitChange()` 绑定到 `#chkAutoFit onchange`（已导出到全局），勾选切换也立即重绘。
+- **预览镜像与后端一致**（auto_fit 关闭时）：`boxW/boxH` 仅在 autoFit 时启用；位置用 `Number.isFinite(+p.x) ? +p.x : rg.box[0]`；对齐基准 `alignW = boxW || maxW`（对应后端 `box_width` 为空时 `bxw=max(line_w)`）。
+- **手动位置回显**：`applyReplace()` body 增加 `x/y`；`_styleFromApplied` 复制 `applied.x/y`；`selectRegion` 优先恢复 `applied.x/y`，否则用 `rg.box[0]/[1]`；`_applyNewTextBox` 的 `region.applied` 也写入 x/y。
+- `showPropEmpty()` 重置 `previewDirty` 并隐藏 `cvText`；`applyReplace` / `_applyNewTextBox` / `undoStep` 两条分支重置 `previewDirty=false`；`analyzeRegion` 非选中分支不再限定 result 视图才重绘。
+- **后端 `app/app.py` `/api/replace-region`**：`auto_fit=false` 时接受 `x`/`y` 覆盖 box 原点（`draw_x/draw_y` 传给 `add_text`），并把 `applied.x/y` 回显；`auto_fit=true` 时仍用 box 原点（`x0,y0`），忽略手动 x/y。
+- **模板 `app/templates/index.html`**：`#chkAutoFit` 增加 `onchange="onAutoFitChange()"`；「显示原文字」按钮 title 更新为“查看替换前的原图文字（替换文字叠加显示在原文字上方）”。
+- **文案 `app/static/js/i18n.js`**：更新 `ws.view_result_tip` / `ws.view_original_tip`；新增 zh/en `ws.autofit_off`（“已关闭自动适配，按手动字号/位置实时预览”）。
+
+### 13.3 验证
+- `node --check`：`workspace.js` / `i18n.js` / `editor.js` 全部通过。
+- 无头前端回归（已入库 `tests/js/test_workspace_view_preview.js` + `tests/test_workspace_view_preview.py`，无 node 自动 skip）43 项断言全部通过，覆盖：已烘焙区域在 result 视图不画预览、调色后立即重绘且保持 result、应用后隐藏、切 original 时替换文字叠加绘制、original 下调参保持 original 且重绘、改字号自动关 auto-fit、auto-fit 切换重绘、粗细/格式/对齐/匹配字体均不跳视图、未应用区域在 result 视图可见预览、无选中隐藏、未替换拒绝 original、reset 清理状态。
+- 后端回归 `tests/test_replace_region_xy.py`（Flask `test_client` + 临时 `UPLOAD_DIR`）：`auto_fit=false, x=210, y=140` 时 `applied.x/y` 回显且渲染墨迹落在 (210,140) 附近；`auto_fit=true` 时忽略手动 x/y、墨迹仍在原 box。全量 **84 passed**（基线 81）。
+- 未做/已知：result 视图在“已替换区域 + 用户改过参数未重新应用”时，实时预览会叠在旧烘焙文字上（旧字未重新擦除，属预期：点“应用替换”后重烘焙即干净）；原文字视图下识别框仍按原设计隐藏。
