@@ -228,7 +228,35 @@ body {
 .state-chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 
 /* Fonts */
-.prop-matches { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.prop-matches {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px;
+  max-height: 250px; overflow-y: auto; padding-right: 2px;
+}
+.match-card {
+  display: flex; flex-direction: column; align-items: stretch; gap: 4px;
+  padding: 4px; border-radius: 8px; border: 1.5px solid var(--border);
+  background: var(--surface); cursor: pointer; transition: all var(--trans);
+  font-family: inherit; text-align: left; overflow: hidden; min-width: 0;
+}
+.match-card:hover { border-color: var(--accent); box-shadow: 0 2px 8px rgba(232,85,122,.16); }
+.match-card.active { border-color: var(--accent); background: var(--accent-soft); }
+.match-preview {
+  display: block; width: 100%; height: 42px; object-fit: contain;
+  border-radius: 5px; background: #eef1f7; pointer-events: none;
+}
+.match-meta {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  padding: 0 2px 1px; min-width: 0;
+}
+.match-name {
+  font-size: 11px; color: var(--text); font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+.match-card.active .match-name { color: var(--accent); }
+.match-score {
+  font-size: 10px; color: var(--text-dim2); flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
 .match-chip {
   font-size: 11px; padding: 3px 8px; border-radius: 6px;
   background: var(--surface2); border: 1px solid var(--border); color: var(--text);

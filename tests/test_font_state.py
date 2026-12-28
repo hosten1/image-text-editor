@@ -576,6 +576,45 @@ def test_cell_width_rejects_proportional_fonts():
         assert FontSampler._is_halfwidth_line(mask, "130/90mmHg") == 0.0, fam
 
 
+def test_halfwidth_line_matches_cjk_serif_faces():
+    """Fixed-advance ASCII lines on Chinese forms come from a CJK face's
+    half-width glyphs (Songti / SimSun / Mincho), so the candidate pool must
+    be CJK-capable faces, not Western serifs like Baskerville."""
+    t = TextOverlay()
+    f = t._load_font("Songti", 30, False, False, "130/90mmHg")
+    im = Image.new("RGB", (320, 110), (236, 236, 236))
+    ImageDraw.Draw(im).text((10, 10), "130/90mmHg", font=f, fill=(35, 35, 35))
+    arr = np.array(im)
+    lum = arr.mean(axis=2)
+    ink = np.clip((236.0 - lum) / 200.0, 0.0, 1.0).astype(np.float32)
+    mask = ((ink > 0.25) * 255).astype(np.uint8)
+    s = FontSampler()
+    res = s._match_fonts(
+        arr, mask, 30, (35, 35, 35), (236, 236, 236), top_n=8,
+        ocr_text="130/90mmHg", ink_alpha=ink, cell_width=18.0,
+    )
+    assert res, "no candidates matched"
+    fams = [r["family"].lower() for r in res]
+    for west in ("baskerville", "times new roman", "georgia", "arial"):
+        assert west not in fams, fams
+    serif_cjk = ("song", "mincho", "myungjo", "明朝", "宋")
+    assert any(k in fams[0] for k in serif_cjk), fams
+    # every returned candidate must be a CJK-capable face (covers 中)
+    fm = {k.lower(): v for k, v in t._get_font_map().items()}
+    for fam in fams:
+        assert s._face_index(fm[fam], "中", bold=False) is not None, fam
+
+
+def test_bundled_zen_old_mincho_is_registered():
+    from text_overlay import APP_FONT_DIR
+    assert (APP_FONT_DIR / "ZenOldMincho-Regular.ttf").exists()
+    fm = TextOverlay()._get_font_map()
+    assert any(k.lower() == "zenoldmincho-regular" for k in fm), list(fm)[:5]
+    f = TextOverlay()._load_font("ZenOldMincho-Regular", 30, False, False,
+                                 "130/90mmHg")
+    assert f is not None
+
+
 def _glyph_components(img_path, bg=235):
     """Tight ink components of a rendered line: [(w, h, area)], sorted by x."""
     a = np.array(Image.open(img_path).convert("RGB")).astype(float)

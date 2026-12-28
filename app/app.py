@@ -4,6 +4,7 @@ Orchestrates: image upload → mask → IOPaint inpaint → text overlay → sav
 """
 
 import os
+import io
 import uuid
 import json
 import logging
@@ -734,6 +735,77 @@ def list_fonts():
     """Return list of available system fonts."""
     fonts = text_tool.list_fonts()
     return jsonify({"fonts": fonts})
+
+
+@app.get("/api/fonts/bundled")
+def list_bundled_fonts():
+    """Fonts shipped inside app/fonts (e.g. Zen Old Mincho).  The browser
+    loads them via FontFace so the canvas preview matches the server render."""
+    from text_overlay import APP_FONT_DIR, _iter_font_files
+    items = []
+    if APP_FONT_DIR.exists():
+        for p in sorted(_iter_font_files(APP_FONT_DIR)):
+            items.append({"name": p.stem, "url": f"/api/fonts/file/{p.name}"})
+    return jsonify({"fonts": items})
+
+
+@app.get("/api/fonts/file/<path:filename>")
+def bundled_font_file(filename):
+    from text_overlay import APP_FONT_DIR
+    return send_from_directory(APP_FONT_DIR, filename)
+
+
+@app.get("/api/font-preview")
+def font_preview():
+    """Render a short sample of `text` in `family` as a PNG thumbnail (used
+    by the "相似字体" candidate cards in the right panel)."""
+    family = request.args.get("family", "")
+    text = (request.args.get("text") or "Aa").strip()[:40] or "Aa"
+    try:
+        size = int(request.args.get("size", 30))
+    except (TypeError, ValueError):
+        size = 30
+    size = max(10, min(80, size))
+    color = request.args.get("color", "#222222")
+    bg = request.args.get("bg", "#eef1f7")
+    from PIL import Image as _Img, ImageDraw as _Draw, ImageColor as _IC
+    try:
+        rgb = _IC.getrgb(color)
+    except Exception:
+        rgb = (34, 34, 34)
+    try:
+        bgr = _IC.getrgb(bg)
+    except Exception:
+        bgr = (238, 241, 247)
+    W, H = 360, 84
+    img = _Img.new("RGB", (W, H), bgr)
+    draw = _Draw.Draw(img)
+    fs = size
+    bb = (0, 0, W, H)
+    font = None
+    for _ in range(14):
+        font = text_tool._load_font(family, fs, False, False, text)
+        try:
+            bb = draw.textbbox((0, 0), text, font=font)
+        except Exception:
+            bb = (0, 0, fs * max(1, len(text)) * 6 // 10, fs)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        if tw <= W - 28 and th <= H - 16:
+            break
+        fs = max(10, int(fs * 0.85))
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    x = (W - tw) // 2 - bb[0]
+    y = (H - th) // 2 - bb[1]
+    try:
+        draw.text((x, y), text, font=font, fill=rgb)
+    except Exception as e:
+        log.warning("font-preview draw failed for %s: %s", family, e)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    resp = send_file(buf, mimetype="image/png")
+    resp.headers["Cache-Control"] = "public, max-age=86400"
+    return resp
 
 
 # ── Static file shortcut (for output preview) ─────────────────

@@ -1,7 +1,7 @@
 # 图片文字编辑器 — 项目全量操作记录（会话交接文档）
 
 > 目的：任何一个新会话读完这份文档，就能知道这个项目从哪来、本机怎么跑、已经改过什么、还剩什么待办、以及关键的设计取舍。
-> 最后更新：2026-12-28（GMT+8，第三轮：点选替换工作流 + 字体状态识别修复 + 体检表测试用例）
+> 最后更新：2026-12-28（GMT+8，第七轮：字体识别改为 CJK 宋体/明朝体候选 + 「相似字体」预览卡片）
 > 仓库：`git@github.com:hosten1/image-text-editor.git`（`origin`，个人 fork）；原作者仓库为 `upstream` = `https://github.com/nikhilcherry/image-text-editor.git`
 
 ---
@@ -461,3 +461,45 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 - 无头前端回归（已入库 `tests/js/test_workspace_view_preview.js` + `tests/test_workspace_view_preview.py`，无 node 自动 skip）43 项断言全部通过，覆盖：已烘焙区域在 result 视图不画预览、调色后立即重绘且保持 result、应用后隐藏、切 original 时替换文字叠加绘制、original 下调参保持 original 且重绘、改字号自动关 auto-fit、auto-fit 切换重绘、粗细/格式/对齐/匹配字体均不跳视图、未应用区域在 result 视图可见预览、无选中隐藏、未替换拒绝 original、reset 清理状态。
 - 后端回归 `tests/test_replace_region_xy.py`（Flask `test_client` + 临时 `UPLOAD_DIR`）：`auto_fit=false, x=210, y=140` 时 `applied.x/y` 回显且渲染墨迹落在 (210,140) 附近；`auto_fit=true` 时忽略手动 x/y、墨迹仍在原 box。全量 **84 passed**（基线 81）。
 - 未做/已知：result 视图在“已替换区域 + 用户改过参数未重新应用”时，实时预览会叠在旧烘焙文字上（旧字未重新擦除，属预期：点“应用替换”后重烘焙即干净）；原文字视图下识别框仍按原设计隐藏。
+
+---
+
+## 14. 第七轮优化：字体识别改走 CJK 字体池 + 右侧「相似字体」预览卡片（2026-12-28）
+
+### 14.1 用户反馈与根因
+- 用户反馈（附截图：苹果宋/宋体-简、思源宋体、华文仿宋、冬青黑体等“相似字体”列表，带百分比与替换文字预览条）：“你看人识别的字体还是比较准确的，。。”——意思是当前默认选出的字体（Baskerville / Georgia 等西文衬线）与表单原件（宋体/明朝体类中文印刷体）差距明显，且右侧只显示一排文字小标签、看不出实际字形效果。
+- **根因一（候选池错配）**：体检表里 `130/90mmHg`、`169cm`、`58kg` 等半角数字/单位行，是中文表单**宋体/仿宋/明朝体的半角 ASCII 字形**（逐字等宽）。旧 `_match_fonts` 对非 CJK 文本只从 `LATIN_FONT_CANDIDATES`（25 个西文字体）中挑，NCC 只能按笔画粗细/衬线相关，于是选出 Baskerville（0.873）、Arial Narrow、Iowan、Times 等西文比例字体。
+- **根因二（无 CJK 内置字体可推荐）**：系统宋体/明朝体虽多，但跨平台（Windows/Linux）不保证有；需要随仓库带一款开源 CJK 宋体/明朝体，保证「相似字体」列表里始终有可用的宋体类候选。
+- **根因三（UI 无可视化）**：`#propMatches` 旧版只是 `.match-chip` 文字标签（`family XX%`），用户无法直观比较哪款字体更像原图，与截图里的“预览条 + 名称 + 百分比”卡片差距大。
+
+### 14.2 改动
+- **`app/font_sampler.py`**
+  - `sample()` 调 `_match_fonts` 时传入 `cell_width`；`_match_fonts(..., cell_width=0.0)` 新增该入参。
+  - 候选收集改为内部 `_collect(halfwidth)`：`halfwidth_cjk = (not has_cjk) and cell_width > 4` 时，只保留**能覆盖“中”字且覆盖 OCR 文本**的 CJK 字体（即中文/日文/韩文印刷体）；若主机没有任何 CJK 字体再回退西文池。CJK 文本仍走覆盖过滤；普通西文文本仍走 `LATIN_FONT_CANDIDATES`。
+  - 半角等宽行打分后加偏置：`song/stson/simsun/fangsong/宋` +0.025，`mincho/明朝/myungjo/serif` +0.015，`arial unicode/nisc18030/lastresort` -0.06（保持“宋/明朝体 > 黑体 > Unicode 兜底”的排序）。
+  - `_family_is_serif` 关键字补 `myungjo`。
+- **内置字体 `app/fonts/`**：新增开源日文明朝体 **Zen Old Mincho Regular**（SIL OFL 1.1，`ZenOldMincho-Regular.ttf` 5.4 MB，含半角 ASCII 等宽字形）+ `OFL.txt` 许可。`app/text_overlay.py` 新增 `APP_FONT_DIR = app/fonts`，加入 `FONT_DIRS` 首位，并在 `_get_font_map()` 末尾 `setdefault` 合并（即使有 `fc-list` 也会包含；本机无 `fc-list`）。
+- **`app/app.py` 新接口**
+  - `GET /api/fonts/bundled`：列出 `app/fonts` 下的内置字体 `{name, url}`。
+  - `GET /api/fonts/file/<filename>`：静态下发内置字体文件（供浏览器 `FontFace` 加载，画布预览与后端一致）。
+  - `GET /api/font-preview?family=&text=&size=&color=&bg=`：用 PIL + `text_tool._load_font` 渲染 360×84 PNG（自动按宽度/高度缩字号、居中，未知字体走回退），`Cache-Control: public, max-age=86400`。
+- **`app/static/js/workspace.js`**
+  - `syncPropsToUI()` 中 `#propMatches` 改为「相似字体」卡片：每项 `<button class="match-card[ active]" onclick="chooseMatchFont(family)">`，内含 `<img class="match-preview" src="/api/font-preview?...&text=<替换文字或 OCR 前 24 字>">` + `.match-meta`（`.match-name` 字体名 + `.match-score` 百分比）；选中当前字体加 `.active`。
+  - `loadFontOptions()` 末尾调用新增 `_loadBundledFonts()`：请求 `/api/fonts/bundled`，用 `FontFace(name, url)` 加载并 `document.fonts.add`，加载完成后 `renderPreview()`，使 Canvas 预览能直接画出 Zen Old Mincho。
+- **`app/static/css/style.css`**：`.prop-matches` 改为 2 列网格、最大高 250px 可滚动；新增 `.match-card`（白底圆角边框、hover 强调色、`.active` 粉底）、`.match-preview`（100%×42px、`object-fit: contain`、浅灰底）、`.match-meta`（两端对齐）、`.match-name`（11px 加粗、单行省略）、`.match-score`（10px 灰色等宽数字）；保留旧 `.match-chip` 兼容。
+- **`app/static/js/i18n.js` + `app/templates/index.html`**：`prop.matches` 文案由“识别字体 / Detected fonts”改为“相似字体 / Similar fonts”，模板默认文本同步。
+
+### 14.3 实测识别结果（体检表原图）
+- `130/90mmHg`（box `[317,694,490,726]`，`cell_width=18`，`fs=30`）：**Songti 0.872**、AppleMyungjo 0.863、ZenOldMincho-Regular 0.855、ヒラギノ明朝 ProN 0.846、AppleSDGothicNeo 0.788、ヒラギノ角ゴシック W1 0.774、AquaKana 0.768、ヒラギノ角ゴシック W2 0.760（旧：Baskerville 0.873 / Arial Narrow 0.823 / Iowan 0.822 / Times 0.809）。
+- `169cm`（`cell_width=16.5`）：AppleMyungjo 0.854、ZenOldMincho-Regular 0.844、ヒラギノ明朝 ProN 0.843、Songti 0.811 …（前 8 全部为 CJK 字体，前 3 为明朝/宋体类）。
+- `58kg`（`cell_width=17.0`）：ヒラギノ明朝 ProN 0.828、AppleMyungjo 0.766、Songti 0.745、ZenOldMincho-Regular 0.727 …（前 4 为明朝/宋体类）。
+- 接口：`/api/fonts/bundled` → `[{name: ZenOldMincho-Regular, url: /api/fonts/file/ZenOldMincho-Regular.ttf}]`；字体文件 200 `font/ttf` 5,442,512 字节；`/api/font-preview?family=Songti&text=130/90mmHg` → 200 `image/png` 3387 字节、`max-age=86400`；未知字体也返回 200 PNG（回退字体）；`/api/fonts` 共 371 项且含 `ZenOldMincho-Regular`。预览图已目视确认 `130/90mmHg` 在 Songti 与 ZenOldMincho 下正常居中渲染。
+
+### 14.4 验证与测试
+- `node --check app/static/js/workspace.js` / `i18n.js` 通过。
+- 新增测试：
+  - `tests/test_font_state.py::test_halfwidth_line_matches_cjk_serif_faces`：用 Songti 渲染 `130/90mmHg` 走 `_match_fonts(cell_width=18)`，断言候选不含 Baskerville/Times/Georgia/Arial，首位为 Song/Mincho/Myungjo 类，且每个候选都能覆盖“中”字。
+  - `tests/test_font_state.py::test_bundled_zen_old_mincho_is_registered`：`app/fonts/ZenOldMincho-Regular.ttf` 存在、`_get_font_map()` 含 `ZenOldMincho-Regular`、`_load_font` 可加载。
+  - `tests/test_font_preview_api.py`（3 项）：`/api/fonts/bundled` 列表与文件下载、`/api/font-preview` 返回 PNG 与缓存头、未知字体不 500。
+- 全量 `PYTHONPATH=app venv_app/bin/python -m pytest -q`：**89 passed**（基线 84 + 新增 5）。
+- 已知/后续：AppleMyungjo 是韩文明朝体（覆盖汉字/ASCII 等宽），在 `130/90mmHg`/`169cm` 上分数接近 Songti；如只想推荐简体中文宋体，可再加“仅简体中文覆盖”过滤或权重。截图里的“思源宋体/华文仿宋/冬青黑体”是云服务给出的相似字体候选，不是识别原文唯一字体；我们的列表同理，按 NCC 相似度排序、点击即应用。

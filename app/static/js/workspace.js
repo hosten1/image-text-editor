@@ -589,7 +589,8 @@
       sel.value = p.font_family || '';
     }
 
-    // detected font matches
+    // detected font matches — "相似字体" candidate cards with a rendered
+    // preview of the replacement text (click to apply that family)
     const matchesEl = $('propMatches');
     const rg = WS.regions.find(r => r.id === WS.selectedId);
     if (matchesEl) {
@@ -597,11 +598,23 @@
       if (!ms.length) {
         matchesEl.innerHTML = `<span class="prop-mono">${esc(t('prop.no_matches'))}</span>`;
       } else {
-        matchesEl.innerHTML = ms.map((m, i) =>
-          `<button class="match-chip${p.font_family === m.family ? ' active' : ''}"
-                   onclick="chooseMatchFont('${esc(m.family).replace(/'/g, "\\'")}')">
-             ${esc(m.family)}<span class="match-score">${Math.round((m.score || 0) * 100)}%</span>
-           </button>`).join('');
+        const txtEl = $('propText');
+        const prevTxt = ((txtEl && txtEl.value) || (rg && rg.ocr) || 'Aa')
+          .trim().slice(0, 24) || 'Aa';
+        matchesEl.innerHTML = ms.map((m) => {
+          const url = '/api/font-preview?family=' + encodeURIComponent(m.family) +
+            '&text=' + encodeURIComponent(prevTxt) +
+            '&size=30&color=' + encodeURIComponent('#1f2330');
+          return `<button class="match-card${p.font_family === m.family ? ' active' : ''}"
+                   onclick="chooseMatchFont('${esc(m.family).replace(/'/g, "\\'")}')"
+                   title="${esc(m.family)} ${Math.round((m.score || 0) * 100)}%">
+             <img class="match-preview" src="${url}" alt="" loading="lazy">
+             <span class="match-meta">
+               <span class="match-name">${esc(m.family)}</span>
+               <span class="match-score">${Math.round((m.score || 0) * 100)}%</span>
+             </span>
+           </button>`;
+        }).join('');
       }
     }
 
@@ -744,6 +757,28 @@
       WS.fonts = [];
     }
     _renderFontOptions('');
+    _loadBundledFonts();
+  }
+
+  // Register fonts bundled with the backend (app/fonts, e.g. Zen Old Mincho)
+  // in the browser so the canvas preview matches the server render.
+  async function _loadBundledFonts() {
+    if (typeof FontFace === 'undefined' || !document.fonts ||
+        typeof document.fonts.add !== 'function') return;
+    try {
+      const r = await fetch('/api/fonts/bundled');
+      const d = await r.json();
+      let added = 0;
+      for (const f of (d.fonts || [])) {
+        try {
+          const ff = new FontFace(f.name, `url("${f.url}")`);
+          await ff.load();
+          document.fonts.add(ff);
+          added++;
+        } catch (_) { /* browser cannot decode this face: preview falls back */ }
+      }
+      if (added) renderPreview();
+    } catch (_) { /* older backend / offline: preview falls back to system faces */ }
   }
 
   function _renderFontOptions(filter) {

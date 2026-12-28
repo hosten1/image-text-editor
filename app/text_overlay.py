@@ -22,8 +22,12 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 log = logging.getLogger(__name__)
 
 # ── Default font search paths ─────────────────────────────────
-# Linux (fontconfig dirs) + macOS system/user font dirs.
+# Fonts shipped inside the app (open-source faces such as Zen Old Mincho)
+# plus system/user font dirs (Linux fontconfig + macOS).
+APP_FONT_DIR = Path(__file__).resolve().parent / "fonts"
+
 FONT_DIRS = [
+    APP_FONT_DIR,
     Path("/usr/share/fonts"),
     Path("/usr/local/share/fonts"),
     Path("/System/Library/Fonts"),
@@ -1014,6 +1018,12 @@ class TextOverlay:
                 if d.exists():
                     for p in _iter_font_files(d):
                         font_map[p.stem] = p
+
+        # Always include the app's bundled fonts: fc-list on some systems
+        # (or fontconfig dirs) does not index app/fonts.
+        if APP_FONT_DIR.exists():
+            for p in _iter_font_files(APP_FONT_DIR):
+                font_map.setdefault(p.stem, p)
 
         self._font_map = font_map
         return font_map

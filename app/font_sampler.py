@@ -334,6 +334,7 @@ class FontSampler:
             crop_img, crop_mask, font_size, text_color, bg_color,
             top_n=n_font_matches, ocr_text=local_text,
             text_pixel_mask=text_pixel_mask, ink_alpha=alpha,
+            cell_width=cell_width,
         )
 
         # Pick top family from local matching as initial guess
@@ -588,9 +589,10 @@ class FontSampler:
         """Classify a family name as serif/sans (Songti/Times → serif)."""
         nm = (family or "").lower()
         if any(k in nm for k in ("song", "stson", "ming", "mincho", "明朝",
-                                 "times", "georgia", "palatino", "baskerville",
-                                 "garamond", "cambria", "constantia", "serif",
-                                 "roman", "antiqua", "century", "bodoni")):
+                                 "myungjo", "times", "georgia", "palatino",
+                                 "baskerville", "garamond", "cambria",
+                                 "constantia", "serif", "roman", "antiqua",
+                                 "century", "bodoni")):
             if "sans" in nm or "gothic" in nm or "heiti" in nm:
                 return False
             return True
@@ -1491,6 +1493,7 @@ class FontSampler:
         ocr_text: str = "",
         text_pixel_mask: Optional[np.ndarray] = None,
         ink_alpha: Optional[np.ndarray] = None,
+        cell_width: float = 0.0,
     ) -> list:
         """
         Identify the font by rendering the OCR'd text in candidate fonts and
@@ -1540,25 +1543,43 @@ class FontSampler:
         skip = ("symbol", "emoji", "webding", "wingding", "dingbat",
                 "zapf", "stix", "math", "ornaments", "noto music",
                 "lastresort", "last resort")
-        cands = []
-        for name, path in font_map.items():
-            if any(k in name.lower() for k in skip):
-                continue
-            if has_cjk:
-                # CJK text: only fonts that cover the characters can be
-                # the original face (usually 5–10 of 370 installed).
-                idx = self._face_index(path, text, bold=False)
+        # Halfwidth fixed-advance lines (SimSun / FangSong / Songti ASCII,
+        # Mincho / Myungjo) are printed with a CJK face's ASCII glyphs, not a
+        # Western face.  Restrict such lines to CJK-capable fonts so the
+        # candidate list contains Song / Mincho faces (like the "similar
+        # fonts" of a cloud matcher) instead of Western serifs that merely
+        # correlate on stroke shape (Baskerville / Georgia).
+        halfwidth_cjk = (not has_cjk) and bool(cell_width and cell_width > 4)
+
+        def _collect(halfwidth: bool):
+            out = []
+            for name, path in font_map.items():
+                if any(k in name.lower() for k in skip):
+                    continue
+                if has_cjk:
+                    # CJK text: only fonts that cover the characters can be
+                    # the original face (usually 5–10 of 370 installed).
+                    idx = self._face_index(path, text, bold=False)
+                elif halfwidth:
+                    # Must cover a Han char (CJK face) AND the Latin text.
+                    if self._face_index(path, "中" + text, bold=False) is None:
+                        continue
+                    idx = self._face_index(path, text, bold=False)
+                else:
+                    exact = name.strip().lower()
+                    if exact not in self._latin_candidates_lower():
+                        continue
+                    idx = self._face_index(path, text, bold=False)
                 if idx is None:
                     continue
-                cands.append((name, str(path), idx))
-            else:
-                exact = name.strip().lower()
-                if exact not in self._latin_candidates_lower():
-                    continue
-                idx = self._face_index(path, text, bold=False)
-                if idx is None:
-                    continue
-                cands.append((name, str(path), idx))
+                out.append((name, str(path), idx))
+            return out
+
+        cands = _collect(halfwidth_cjk)
+        if not cands and halfwidth_cjk:
+            # Host without CJK fonts: fall back to the Western pool.
+            halfwidth_cjk = False
+            cands = _collect(False)
 
         if not cands:
             return []
@@ -1582,6 +1603,22 @@ class FontSampler:
                                          "noto serif cjk", "stheiti", "stson")):
                     item["score"] = round(item["score"] + 0.04, 3)
                 elif any(k in nm for k in ("arial unicode", "nisc18030", "lastresort")):
+                    item["score"] = round(item["score"] - 0.06, 3)
+
+        # Halfwidth CJK-ASCII lines: prefer Song / Fangsong (the Chinese
+        # form-print look) slightly over Mincho / Myungjo, which stay ahead
+        # of sans / Hei faces.
+        if halfwidth_cjk and scores:
+            for item in scores:
+                nm = item["family"].lower()
+                if any(k in nm for k in ("song", "stson", "simsun", "fangsong",
+                                         "宋")):
+                    item["score"] = round(item["score"] + 0.025, 3)
+                elif any(k in nm for k in ("mincho", "明朝", "myungjo",
+                                           "serif")):
+                    item["score"] = round(item["score"] + 0.015, 3)
+                elif any(k in nm for k in ("arial unicode", "nisc18030",
+                                           "lastresort")):
                     item["score"] = round(item["score"] - 0.06, 3)
 
         scores.sort(key=lambda d: -d["score"])
