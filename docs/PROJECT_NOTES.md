@@ -388,3 +388,43 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 - `node --check` 三个 JS 通过；`pytest` 71 passed（后端未改）。
 - 无头 DOM 模拟脚本（`/tmp/test_view_toggle.js`，未入库）验证 12 项：初始 result、切 original（按钮 active 正确、`S.urls.current` 不变、`S.viewUrl` 指向 source、`reloadBase` 只调一次、`WS.compare` 镜像）、切回 result、original 下编辑样式自动回 result、`toggleCompare` 兼容、未替换时拒绝切 original 并 toast、reset 清 `viewUrl` 且禁用原文字按钮 → 全部通过。
 - Flask `test_client`：`GET /` 200 且包含两个新按钮与文案；三个静态资源 200。
+
+---
+
+## 12. 第五轮修复：替换后「50」字形明显不对（半角等宽字格 cell-fit）（2026-12-28）
+
+### 12.1 用户反馈与根因
+- 用户反馈：“看你测试 的替换 那个 50字体明显不对。。”——把 `130/90mmHg` 替换成 `110/50mmHg` 后，`50`（以及 `H`、`m`）与原文形态不一致：旧结果 `H` 宽 24px、`mm` 合并成 63px、数字被整体压扁。
+- **根因一（排版方式误判）**：原图不是西文比例衬线，而是**中文表单的半角等宽字型排版**（宋体/仿宋的半角 ASCII 或点阵打印）。实测原图 `130/90mmHg` 逐字连通域：
+  `1:9×23, 3:14×24, 0:15×24, /:14×28, 9:15×24, 0:15×24, mm:34×16(合并), H:16×24, g:15×22`，
+  每个字符步进约 17–18px，**`H` 与数字同宽（H/0≈1.07）**，`m` 也只占一格。
+- **根因二（字体打分只看形状不看宽比）**：`_match_fonts` 用逐字滑窗 NCC 评分，只奖励形状重叠、不惩罚宽高比。系统里没有任何比例字体能把 `H` 做到数字宽度（实测 H/0 宽比：Times New Roman 1.45、Times 1.45、Bodoni 72 1.33、Baskerville 1.60、Cochin 1.65、Songti SC 1.76…），于是 NCC 仍选 Baskerville（0.875），`H` 宽 24px。
+- **根因三（整体 squeeze 连带压扁数字）**：旧逻辑把整行横向压缩到盒宽，数字也被一起压窄，显得又瘦又高，与原文的“细长数字 + 窄 H”完全不同。
+
+### 12.2 修复：等宽字格（cell-fit）逐字排版
+- **检测端 `app/font_sampler.py`**
+  - 新增 `_estimate_cell_width(mask, text="", bg=30)`（static）：连通域取体高 `body_h`（p90 字形高）→ 取高字形（`h>=0.72*body_h`）→ 相邻左边缘间距中位数作为 `cell` → 一致性校验 `(p85-p15)/cell<=0.42`、`cell∈[0.35,2.4]*body_h`，不满足返回 0.0。
+  - 新增 `_is_halfwidth_line(mask, text="")`：在 `cell` 基础上用 `ink_w / 字数 ≈ cell`（±35%）交叉验证，防止比例文本被误判。
+  - `sample()`：仅当 `local_text` 非 CJK 时调用 `_is_halfwidth_line(text_pixel_mask, local_text)`，结果写入 `result["cell_width"]`（`_empty_result()` 加默认 `0.0`）。实测体检表该行：`text_pixel_mask` 直接调用返回 17.0，`sample()` 内返回 18.0；对 Courier New/Menlo 等真等宽字体返回 ~18，对 Times New Roman/Baskerville/Arial/Georgia 返回 0.0。
+- **渲染端 `app/text_overlay.py`**
+  - `add_text(..., cell_width=None)`；`cell_use` 贯穿 auto-fit 与 `line_w`。
+  - auto-fit 高度优先块新增分支：`if cell_width>4 and len(text)>=2: cell_use=cell_width; fitted=hs`（不走整体 squeeze），避免“H 太宽就压扁整行”的旧路径。
+  - 新增 `_draw_cell_line()`：按 `cell` 等间隔逐字摆位，用 `font.getmetrics()` 的 `asc` 统一基线 `anchor="ls"`；`k=min(1, cell*0.96/max(1,advance))`，仅当字形超宽时把该字形单独横向 LANCZOS 压缩并居中（`1/0/5` 等数字不压扁，只有 `H/m` 收窄到格内）；超宽字形先画在临时 `L` 位图再裁剪缩放，经 `_blit_mask()` 合成（支持描边膨胀）。
+  - `add_text` 返回字典新增 `"cell_width"`。
+- **接口端 `app/app.py`**
+  - `/api/add-text` 透传 `cell_width`。
+  - `/api/replace-region`：`applied` 回显 `cell_width`，调用 `add_text(cell_width=sample["cell_width"] if auto_fit else None)`，渲染后回写实际 `cell_width`。
+  - **墨量/柔化标定**：cell 模式下 `edge_soften` 封顶 0.35px（原 `solid_frac=0.143` 推出 0.75px，会把墨量从 1604 推到 2037，原图 1438，笔画过糊过重）；封顶后覆盖率 1018→1109（旧方案 1296），笔画平均厚度 1.17→1.22px（旧 1.4），核心墨色 (95,101,126)→(87,92,115)（旧 (87,94,116)）。
+- **前端镜像 `app/static/js/workspace.js`**
+  - `DEFAULT_STYLE` 增 `cell_width: 0`；`styleFromSample`/`_styleFromApplied` 读写 `cell_width`；`stylePayload`/`_applyNewTextBox` 透传。
+  - `renderPreview()`：`autoFit` 且非 CJK 且单行且 `cell_width>4` 时按 `cellPx=cell_width*sc` 逐格绘制（与后端 `_draw_cell_line` 同算法：居中、超宽才 `ctx.scale(k,1)`），并令 `squeeze=1`；`softenPx` 同样在 `cellPx>0` 时封顶 0.35（× 画布缩放）。
+
+### 12.3 验证
+- 端到端（`/api/replace-region`，**不传 style 覆盖**）结果：`sample.best_family=Baskerville, cell_width=18.0, actual_core_h=24`，`applied={font_size:36, squeeze:1.0, cell_width:18.0, edge_soften:0.35, weight:500, color:#525871}`。
+- 逐字连通域对比（默认流程 vs 原图）：
+  - 原图：`1:10×24, 3:14×24, 0:15×24, /:14×28, 9:15×24, 0:15×24, mm:35×17(合并), H:16×24, g:15×22`
+  - 新结果：`1:9×24, 1:9×24, 0:14×24, 5:14×25, 0:14×25, m:17×15, m:17×15, H:16×24, g:16×24` —— 数字不再被压扁、`H` 收窄到与原图同宽（16 vs 16）、`m` 不再合并成一个宽块。
+  - 墨量/笔画：面积 1288 vs 原图 1277（旧方案 1766），覆盖率 1109 vs 1018（旧 1296），笔画平均厚度 1.22 vs 1.17（旧 1.4）。
+- 视觉：`temp/compare_50mmHg.png`（4× 放大对比：上原图 `130/90mmHg`，下新结果 `110/50mmHg`）——`50`、`mm`、`Hg` 形态与原文一致。`/tmp/oldnew.png` 三行对比（原图 / 旧方案 / 新结果）可看出旧方案 `H/mm` 明显偏宽、数字偏窄。
+- 测试：`tests/test_font_state.py` 新增 5 项（`test_cell_width_detects_monospace_halfwidth_line`、`test_cell_width_rejects_proportional_fonts`、`test_cell_fit_keeps_digits_uncompressed_and_caps_letters`、`test_edge_soften_capped_for_cell_render`等）；全量 **81 passed**（基线 77），`node --check workspace.js` 通过。
+- 未做/已知：默认字体仍选 `Baskerville`（NCC 0.875）——半角等宽原图的 H/0 比例无法由任何比例字体天然满足，靠 cell-fit 在渲染期把 H/m 收进格内即可，视觉已验证；若想更贴近原文可选 Times New Roman（整行/后缀相关度 0.559/0.688 均高于 Baskerville 的 0.455/0.591），但需改 NCC 评分体系（如共享 glyph 排序或 H/0 宽比惩罚），留待后续。

@@ -181,8 +181,17 @@ class FontSampler:
 
         # Ink colour = median of the most-covered pixels (alpha >= 0.75);
         # falls back to the core colour when the print is very faded.
+        # NOTE: on photos/scans the ink core is always darker than the
+        # anti-aliased edge band the 0.75 cut-off keeps.  Rendering a glyph
+        # with that averaged colour draws ALL of the new ink at an edge
+        # shade → the replacement looks washed out / thin compared with a
+        # neighbouring untouched field.  Prefer the nearly-solid core
+        # (alpha >= 0.92) when enough pixels of it exist.
         strong = text_pixel_mask & (alpha >= 0.75)
-        if int(strong.sum()) >= 5:
+        core = text_pixel_mask & (alpha >= 0.92)
+        if int(core.sum()) >= 12:
+            text_color = tuple(int(c) for c in np.median(crop_img[core], axis=0))
+        elif int(strong.sum()) >= 5:
             text_color = tuple(int(c) for c in np.median(crop_img[strong], axis=0))
         elif int(text_pixel_mask.sum()) > 0:
             text_color = tuple(int(c) for c in np.round(ink_ref))
@@ -204,6 +213,25 @@ class FontSampler:
         else:
             actual_text_h = h
             actual_text_w = w
+        # Core glyph height = p90 of per-column ink heights inside the tight
+        # text bbox.  A line that contains digits / capitals / descenders has
+        # a total ink height (actual_text_h) much larger than how tall its
+        # main glyphs really are (e.g. "130/90mmHg" ink 29 px but digits are
+        # 23-24 px).  The renderer needs the CORE height to pick a font size
+        # whose digits match the original, otherwise narrow-high Latin text
+        # comes out visibly smaller than the surrounding print.
+        actual_core_h = self._core_text_height(text_pixel_mask)
+
+        # ── Edge softness (scan / photo blur) ────────────────
+        # Fraction of ink pixels that are nearly solid (alpha >= 0.92).
+        # A crisp digital original scores ~0.4–0.6; a scanned / photographed
+        # print scores ~0.1–0.2 because every edge is blurred by the capture
+        # chain.  Used by the renderer to apply a matching micro-blur so the
+        # replacement does not stand out as razor-sharp among soft neighbours.
+        ink_sel = (alpha >= 0.30) & inside
+        n_ink = int(ink_sel.sum())
+        solid_frac = (float(((alpha >= 0.92) & ink_sel).sum()) / n_ink
+                      if n_ink >= 20 else 0.5)
 
         # ── OCR text (local RapidOCR, offline) ───────────────
         # OCR the whole image and pick the line that overlaps the mask best —
@@ -248,6 +276,17 @@ class FontSampler:
         # with the median avoids the old "ink height × 1.25" blow-up that a
         # single stray table line caused.
         font_size = self._estimate_font_size(local_text, actual_text_w, actual_text_h)
+
+        # ── Fixed-advance (half-width roman) detection ───────
+        # Forms printed with SimSun / FangSong half-width ASCII (or dot
+        # matrix) advance every glyph by ONE cell, so H and m are no wider
+        # than a digit.  proportional-width rendering (Baskerville / Times)
+        # makes H/m ~1.7× too wide and squeezing the whole line squashes
+        # the digits too.  Report the measured cell so the renderer can
+        # lay characters out on that grid instead.
+        cell_width = 0.0
+        if local_text and not self._contains_cjk(local_text):
+            cell_width = self._is_halfwidth_line(text_pixel_mask, local_text)
 
         # ── Bold / weight estimate ───────────────────────────
         # Density of text pixels (not mask pixels) within the actual-text bbox
@@ -394,6 +433,9 @@ class FontSampler:
             "mask_bbox":    [x0, y0, x1 + 1, y1 + 1],           # original mask bbox
             "actual_text_h": int(actual_text_h),
             "actual_text_w": int(actual_text_w),
+            "actual_core_h": round(float(actual_core_h), 1),
+            "cell_width":   round(float(cell_width), 2),
+            "solid_frac":   round(float(solid_frac), 3),
             "best_family":  best_family,
             "matches":      font_matches,
             "ocr_text":     ocr_text,
@@ -803,9 +845,155 @@ class FontSampler:
                        "blur": 0, "color": "#000000"},
             "bbox": None, "best_family": "DejaVu Sans", "matches": [],
             "ocr_text": "", "groq": None,
+            "actual_text_h": 0, "actual_text_w": 0, "actual_core_h": 0.0,
+            "cell_width": 0.0,
+            "solid_frac": 0.5,
         }
 
     # ── Extended font-state estimation ───────────────────────
+    @staticmethod
+    def _core_text_height(mask: np.ndarray) -> float:
+        """Robust "body" glyph height of a text-ink mask.
+
+        Measure the ink height of every glyph column (upright, no shear) and
+        take the 90th percentile.  Capitals, digits and ascenders span this
+        band; descenders (g/y/p), punctuation and slashes fall below it, so
+        the value is close to the digit / cap height that dominates how
+        "big" the print looks.  Returns 0.0 for empty / tiny masks.
+        """
+        m = mask > 0
+        if int(m.sum()) < 12:
+            return 0.0
+        ys, xs = np.where(m)
+        m = m[int(ys.min()):int(ys.max()) + 1, int(xs.min()):int(xs.max()) + 1]
+        hs = []
+        for c in range(m.shape[1]):
+            col = np.where(m[:, c])[0]
+            if len(col):
+                hs.append(int(col.max() - col.min() + 1))
+        if len(hs) < 3:
+            return 0.0
+        return float(np.percentile(hs, 90))
+
+    @staticmethod
+    def _estimate_cell_width(mask: np.ndarray, text: str = "",
+                             bg: int = 30) -> float:
+        """Detect half-width (fixed-advance) Latin typesetting.
+
+        Chinese-form roman faces (SimSun / FangSong half-width ASCII, dot
+        matrix printers) advance EVERY character by the same cell, so `H`,
+        `m`, `1` and `0` occupy one cell each — unlike proportional Western
+        faces where `H`/`m` are ~1.6–1.8× the digit width.  Detect the
+        regular advance spacing of the glyph columns and return the cell
+        width in px, or 0.0 when the line is proportional / unclear.
+
+        Method: take the ink-column profile, cut it into runs, and check
+        whether the glyph boxes sit on an evenly spaced grid (spacing
+        variance small relative to the mean and enough glyphs to judge).
+        """
+        m = mask > 0
+        if int(m.sum()) < 40:
+            return 0.0
+        ys, xs = np.where(m)
+        y0, y1 = int(ys.min()), int(ys.max()) + 1
+        x0, x1 = int(xs.min()), int(xs.max()) + 1
+        sub = m[y0:y1, x0:x1].astype(np.uint8)
+
+        # Column projection → contiguous ink runs (glyph columns).
+        col_has = sub.any(axis=0)
+        runs = []
+        c0 = None
+        for i, v in enumerate(col_has):
+            if v and c0 is None:
+                c0 = i
+            elif not v and c0 is not None:
+                runs.append((c0, i))
+                c0 = None
+        if c0 is not None:
+            runs.append((c0, len(col_has)))
+        # Drop 1-px slivers (noise / serif tips) and merge runs that are
+        # closer than 1px (anti-aliased gaps inside one glyph).
+        clean = []
+        for a, b in runs:
+            if b - a < 2:
+                continue
+            if clean and a - clean[-1][1] <= 1:
+                clean[-1] = (clean[-1][0], b)
+            else:
+                clean.append((a, b))
+        runs = clean
+        if len(runs) < 3:
+            return 0.0
+
+        # Glyph boxes: use component areas (via cv2) for width/height so
+        # merged letter pairs (e.g. "mm" touching) don't pollute spacing.
+        try:
+            import cv2 as _cv2
+            n, lab, stats, _ = _cv2.connectedComponentsWithStats(sub, 8)
+            boxes = []
+            for i in range(1, n):
+                bx, by, bw, bh, area = stats[i]
+                if area < 12 or bh < 5:
+                    continue
+                boxes.append((int(bx), int(by), int(bw), int(bh), int(area)))
+            boxes.sort(key=lambda t: t[0])
+        except Exception:
+            boxes = []
+        if len(boxes) < 3:
+            return 0.0
+
+        # Body height = p90 of glyph heights (digits / caps).
+        heights = sorted(b[3] for b in boxes)
+        body_h = float(heights[max(0, int(len(heights) * 0.9) - 1)]) if heights else 0.0
+        if body_h < 6:
+            return 0.0
+        # Full-height glyphs only (skip slash / dots / punctuation).
+        tall = [b for b in boxes if b[3] >= 0.72 * body_h]
+        if len(tall) < 3:
+            return 0.0
+
+        # Left-edge positions of consecutive tall glyphs; the cell is the
+        # median left-to-left advance.  A half-width face gives advances
+        # tightly clustered around one value; proportional faces vary by
+        # 30–80% (i vs H, m vs 0) — cap the spread to detect that.
+        lefts = [b[0] for b in tall]
+        gaps = [lefts[i + 1] - lefts[i] for i in range(len(lefts) - 1)]
+        gaps = [g for g in gaps if g > 0.35 * body_h]
+        if len(gaps) < 2:
+            return 0.0
+        sg = sorted(gaps)
+        cell = float(np.median(sg))
+        if cell < 0.35 * body_h or cell > 2.4 * body_h:
+            return 0.0
+        # Consistency: a fixed-advance face has gap spread < ~35%.
+        spread = (float(np.percentile(sg, 85)) - float(np.percentile(sg, 15)))
+        if cell <= 0 or spread / cell > 0.42:
+            return 0.0
+        # Width evidence: the tight ink width of the line should be close
+        # to (n_chars - 1 + fill) * cell.  Without a text we can only
+        # report the measured cell; the caller decides.
+        return round(cell, 2)
+
+    @staticmethod
+    def _is_halfwidth_line(mask: np.ndarray, text: str = "") -> float:
+        """Convenience wrapper: cell width (px) if the line looks like
+        half-width roman typesetting, else 0.0."""
+        cell = FontSampler._estimate_cell_width(mask, text)
+        if cell <= 0:
+            return 0.0
+        # Cross-check with character count: half-width line width ≈ n*cell
+        m = mask > 0
+        if int(m.sum()) < 40:
+            return 0.0
+        _, xs = np.where(m)
+        ink_w = float(xs.max() - xs.min() + 1)
+        n = len([c for c in (text or "") if not c.isspace()])
+        if n >= 3:
+            implied = ink_w / max(1, n)
+            if abs(implied - cell) / max(1.0, cell) > 0.35:
+                return 0.0
+        return cell
+
     @staticmethod
     def _estimate_weight(density: float) -> int:
         """Map ink density inside the text bbox to a CSS-style weight."""

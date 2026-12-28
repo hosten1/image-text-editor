@@ -424,3 +424,220 @@ def test_add_text_auto_fit_does_not_grow_beyond_requested_size():
     ink_h = ys.max() - ys.min() + 1
     # 20px Songti CJK ink height ≈ 18-19px; a 20% growth would be >22px
     assert 12 <= ink_h <= 21, ink_h
+
+
+# ── Height-first auto-fit for narrow-high (condensed) text ───
+# "130/90mmHg" on the 1280px health-check form is condensed: ink 170x29 but
+# its digits are 24px high.  A width-only fit picks a size whose digits are
+# only 19px → visibly smaller than the original.  These tests cover the
+# core-height metric + height-first fitting + horizontal squeeze.
+
+def test_core_text_height_measures_digit_height_not_ink_height():
+    # A digits-only mask: 22px tall columns → core height 22, not 28.
+    mask = np.zeros((30, 60), dtype=np.uint8)
+    mask[6:28, 4:12] = 255
+    mask[6:28, 18:26] = 255
+    mask[6:28, 32:40] = 255
+    # a descender-like stray blob reaching lower rows
+    mask[24:30, 46:52] = 255
+    h = FontSampler._core_text_height(mask)
+    assert 20 <= h <= 24, h
+
+
+def test_core_text_height_zero_for_tiny_mask():
+    assert FontSampler._core_text_height(np.zeros((10, 10), np.uint8)) == 0.0
+
+
+def test_measure_ink_reports_core_height_for_digits():
+    t = TextOverlay()
+    w, h, core = t._measure_ink("130/90mmHg", "Baskerville", 30,
+                                False, False)
+    assert w > 50 and h > 10
+    # digits dominate the core height: it must be meaningfully smaller than
+    # the full ink height (which includes the 'g' descender) and close to
+    # 0.62-0.72 em for serif digits at 30px
+    assert 16 <= core <= h, (h, core)
+
+
+def _ink_metrics(img_path, bg=235):
+    a = np.array(Image.open(img_path).convert("RGB")).astype(float)
+    lum = 0.299 * a[..., 0] + 0.587 * a[..., 1] + 0.114 * a[..., 2]
+    ink = lum < bg - 20
+    ys, xs = np.where(ink)
+    if not len(xs):
+        return 0, 0, 0
+    x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
+    m = ink[y0:y1 + 1, x0:x1 + 1]
+    hs = []
+    for c in range(m.shape[1]):
+        col = np.where(m[:, c])[0]
+        if len(col):
+            hs.append(int(col.max() - col.min() + 1))
+    core = float(np.percentile(hs, 90)) if len(hs) >= 3 else 0.0
+    return x1 - x0 + 1, y1 - y0 + 1, core
+
+
+def test_height_first_fit_matches_original_digit_height_and_stays_in_box():
+    import tempfile
+    tmp = Path(tempfile.mkdtemp(prefix="ite_hfit_"))
+    src = tmp / "src.png"
+    out = tmp / "out.png"
+    Image.new("RGB", (320, 100), (235, 235, 235)).save(src)
+    t = TextOverlay()
+    # narrow-high box like the condensed "130/90mmHg" cell: 182x40 with a
+    # target digit height of 24px.  Width-only fit at Baskerville gives a
+    # 28-30px font whose digits are ~19-20px — the reported bug.
+    rendered = t.add_text(
+        src, out, "110/50mmHg", x=20, y=20, font_size=30,
+        font_family="Baskerville", color="#333333", weight=400,
+        fit_bbox=(20, 20, 202, 60), box_width=182, box_height=40,
+        target_core_h=24.0,
+    )
+    w, h, core = _ink_metrics(out)
+    assert rendered["squeeze"] < 1.0 or rendered["font_size"] >= 34, rendered
+    # digits must reach the requested height (within 2px)
+    assert core >= 22.0, core
+    # and the squeezed text must stay inside the 182px box
+    assert w <= 182, w
+    # height stays inside the 40px box
+    assert h <= 40, h
+
+
+def test_height_first_fit_skips_cjk_text():
+    import tempfile
+    tmp = Path(tempfile.mkdtemp(prefix="ite_hfitcjk_"))
+    src = tmp / "src.png"
+    out = tmp / "out.png"
+    Image.new("RGB", (320, 120), (235, 235, 235)).save(src)
+    t = TextOverlay()
+    # A CJK field with an inflated "text height" (stamp frame / long line)
+    # must NOT be grown+squeezed: width fit governs CJK.
+    rendered = t.add_text(
+        src, out, "体检专用章", x=20, y=30, font_size=29,
+        font_family="Songti", color="#333333", weight=400,
+        fit_bbox=(20, 30, 132, 90), box_width=112, box_height=60,
+        target_core_h=61.0,
+    )
+    assert rendered["squeeze"] == 1.0, rendered
+    assert rendered["font_size"] <= 31, rendered
+
+
+def test_edge_soften_blurs_text_layer_not_background():
+    import tempfile
+    tmp = Path(tempfile.mkdtemp(prefix="ite_soft_"))
+    src = tmp / "src.png"
+    Image.new("RGB", (240, 90), (235, 235, 235)).save(src)
+    crisp = tmp / "crisp.png"
+    soft = tmp / "soft.png"
+    t = TextOverlay()
+    kw = dict(x=30, y=25, font_size=34, font_family="Baskerville",
+              color="#444444", weight=400)
+    t.add_text(src, crisp, "110/50", **kw)
+    t.add_text(src, soft, "110/50", edge_soften=0.7, **kw)
+    a = np.array(Image.open(crisp).convert("L")).astype(float)
+    b = np.array(Image.open(soft).convert("L")).astype(float)
+    # background corners untouched
+    assert abs(a[2, 2] - b[2, 2]) < 0.01 and abs(a[-3, -3] - b[-3, -3]) < 0.01
+    # the soft version has more mid-gray (blurred edge) pixels than crisp
+    mid_a = int(((a > 120) & (a < 220)).sum())
+    mid_b = int(((b > 120) & (b < 220)).sum())
+    assert mid_b > mid_a, (mid_a, mid_b)
+
+
+# ── Fixed-advance (half-width roman) grid: detection + cell-fit render ──
+# Originals like "130/90mmHg" on the Chinese health form are typeset in a
+# half-width roman face (SimSun / FangSong ASCII): every glyph advances by
+# ONE cell, so H and m are no wider than a digit.  A proportional face is
+# wrong there: H/m come out ~1.7× too wide and a whole-line squeeze squashes
+# the digits too.  These tests cover the cell detector and the cell renderer.
+
+def _fresh_line_mask(text, family, size=30):
+    t = TextOverlay()
+    f = t._load_font(family, size, False, False, text)
+    im = Image.new("L", (len(text) * size * 2, size * 3), 0)
+    ImageDraw.Draw(im).text((10, 10), text, font=f, fill=255)
+    a = np.array(im)
+    ys, xs = np.where(a > 60)
+    return (a[ys.min():ys.max() + 1, xs.min():xs.max() + 1] > 60).astype(np.uint8)
+
+
+def test_cell_width_detects_monospace_halfwidth_line():
+    mask = _fresh_line_mask("130/90mmHg", "Courier New", 30)
+    cell = FontSampler._estimate_cell_width(mask, "130/90mmHg")
+    assert 12 <= cell <= 25, cell
+    # fixed-advance faces also pass the char-count cross-check
+    assert FontSampler._is_halfwidth_line(mask, "130/90mmHg") > 0
+
+
+def test_cell_width_rejects_proportional_fonts():
+    for fam in ("Times New Roman", "Baskerville", "Arial", "Georgia"):
+        mask = _fresh_line_mask("130/90mmHg", fam, 30)
+        assert FontSampler._estimate_cell_width(mask, "130/90mmHg") == 0.0, fam
+        assert FontSampler._is_halfwidth_line(mask, "130/90mmHg") == 0.0, fam
+
+
+def _glyph_components(img_path, bg=235):
+    """Tight ink components of a rendered line: [(w, h, area)], sorted by x."""
+    a = np.array(Image.open(img_path).convert("RGB")).astype(float)
+    lum = 0.299 * a[..., 0] + 0.587 * a[..., 1] + 0.114 * a[..., 2]
+    ink = (lum < bg - 25).astype(np.uint8)
+    ink = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    n, _, st, _ = cv2.connectedComponentsWithStats(ink, 8)
+    out = []
+    for i in range(1, n):
+        x, y, w, h, area = [int(v) for v in st[i]]
+        if area < 25 or h < 8 or w > 80:
+            continue
+        out.append((x, w, h, area))
+    out.sort()
+    return out
+
+
+def test_cell_fit_keeps_digits_uncompressed_and_caps_letters():
+    import tempfile
+    tmp = Path(tempfile.mkdtemp(prefix="ite_cell_"))
+    src = tmp / "src.png"
+    plain = tmp / "plain.png"
+    celled = tmp / "celled.png"
+    Image.new("RGB", (420, 100), (235, 235, 235)).save(src)
+    t = TextOverlay()
+    kw = dict(x=20, y=20, font_size=30, font_family="Times New Roman",
+              color="#333333", weight=400)
+    # height-first fit at 30px with no cell grid: proportional H/m + squeeze
+    t.add_text(src, plain, "110/50mmHg", fit_bbox=(20, 20, 200, 60),
+               box_width=180, box_height=40, target_core_h=24.0, **kw)
+    r = t.add_text(src, celled, "110/50mmHg", fit_bbox=(20, 20, 200, 60),
+                   box_width=180, box_height=40, target_core_h=24.0,
+                   cell_width=18.0, **kw)
+    assert r["cell_width"] == 18.0, r
+    assert r["squeeze"] == 1.0, r
+    comps = _glyph_components(celled)
+    # digits: six glyphs (1,1,0,5,0) → widths ≥ 9, none squashed to hairline;
+    # H is capped to its cell (≤ 17px wide) although TNR H is ~1.45× a digit.
+    digit_w = [w for x, w, h, a in comps if h >= 20 and w <= 17]
+    assert len(digit_w) >= 4, comps
+    # no single glyph wider than the cell + 1 (H/m got condensed in-cell)
+    assert max(w for x, w, h, a in comps) <= 18, comps
+    # the full line fits the 180px box
+    a = np.array(Image.open(celled).convert("L"))
+    ys, xs = np.where(a < 235 - 25)
+    assert xs.max() - xs.min() + 1 <= 182, (xs.min(), xs.max())
+
+
+def test_edge_soften_capped_for_cell_render():
+    """Cell renders must not receive the heavy scan blur (would 1.5× ink)."""
+    import tempfile
+    tmp = Path(tempfile.mkdtemp(prefix="ite_cellsoft_"))
+    src = tmp / "src.png"
+    out = tmp / "out.png"
+    Image.new("RGB", (420, 100), (235, 235, 235)).save(src)
+    t = TextOverlay()
+    r = t.add_text(src, out, "110/50mmHg", x=20, y=20, font_size=30,
+                   font_family="Times New Roman", color="#333333", weight=400,
+                   fit_bbox=(20, 20, 200, 60), box_width=180, box_height=40,
+                   target_core_h=24.0, edge_soften=0.35, cell_width=18.0)
+    assert r["cell_width"] == 18.0
+    # soft px 0.35 keeps edges reasonably crisp: solid ink still dominates
+    a = np.array(Image.open(out).convert("L")).astype(float)
+    ink = a < 235 - 25
+    assert ink.sum() > 300

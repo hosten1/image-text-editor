@@ -331,8 +331,9 @@ def add_text():
         fit_bbox = None
 
     out_path = sess / "with_text.png"
+    rendered = {}
     try:
-        text_tool.add_text(
+        rendered = text_tool.add_text(
             source_path=src,
             output_path=out_path,
             text=data.get("text", ""),
@@ -357,12 +358,18 @@ def add_text():
             shadow=data.get("shadow"),
             box_width=data.get("box_width"),
             box_height=data.get("box_height"),
-        )
+            target_core_h=data.get("target_core_h"),
+            edge_soften=data.get("edge_soften"),
+            cell_width=data.get("cell_width"),
+        ) or {}
     except Exception as e:
         log.error("Text overlay error: %s", e)
         return _err("text_overlay_failed", 500, e=e)
 
-    return jsonify({"image_url": f"/api/session/{session_id}/with_text.png"})
+    return jsonify({
+        "image_url": f"/api/session/{session_id}/with_text.png",
+        "rendered": rendered,
+    })
 
 
 @app.post("/api/undo-text")
@@ -1136,12 +1143,43 @@ def replace_region():
     auto_fit = bool(data.get("auto_fit", True))
     out_path = sess / (data.get("save_stage") or "result.png")
 
+    # Echo the sampled core glyph height — the UI preview uses it to mirror
+    # height-first auto-fit even before the backend render.
+    if sample.get("actual_core_h"):
+        applied["actual_core_h"] = sample.get("actual_core_h")
+    if sample.get("cell_width"):
+        applied["cell_width"] = sample.get("cell_width")
+    if sample.get("solid_frac") is not None:
+        applied["solid_frac"] = sample.get("solid_frac")
+
+    # Matching edge softening: crisp digital art scores solid_frac ≈ 0.44–0.48
+    # (measured on synthetic PNGs), a scanned/photographed form scores
+    # 0.11–0.29 because the capture chain blurs every ink edge.  Render the
+    # replacement with a matching micro-blur (0..0.75 px) so it blends in
+    # instead of looking razor-sharp among soft neighbours.
+    edge_soften = 0.0
+    try:
+        sf = float((sample or {}).get("solid_frac"))
+        if sf < 0.42:
+            edge_soften = max(0.0, min(0.75, (0.42 - sf) / 0.27 * 0.75))
+    except (TypeError, ValueError):
+        edge_soften = 0.0
+    # Fixed-advance (cell) rendering already resamples condensed glyphs and
+    # keeps the ink mass close to the original, so the scan-matching blur
+    # must be capped: at solid_frac≈0.14 the raw value 0.75 px brightens the
+    # replacement to ~1.5× the original ink coverage (measured: 2041 vs 1438
+    # dark px) and looks smeared.  0.35 px matches the neighbour softness
+    # without inflating the strokes.
+    if sample.get("cell_width") and edge_soften > 0.35:
+        edge_soften = 0.35
+
     # Keep the inpainted base for later undo, then render text on top.
     stage_base = sess / "_stage_base.png"
     _shutil.copy2(inpainted, stage_base)
 
+    rendered = {}
     try:
-        text_tool.add_text(
+        rendered = text_tool.add_text(
             source_path=stage_base,
             output_path=out_path,
             text=str(text),
@@ -1165,10 +1203,30 @@ def replace_region():
             shadow=applied["shadow"],
             box_width=(x1 - x0) if auto_fit else None,
             box_height=(y1 - y0) if auto_fit else None,
-        )
+            target_core_h=(sample.get("actual_core_h")
+                           if auto_fit else None),
+            edge_soften=edge_soften,
+            cell_width=(sample.get("cell_width")
+                        if auto_fit else None),
+        ) or {}
     except Exception as e:
         log.error("replace-region render failed: %s", e)
         return _err("text_overlay_failed", 500, e=e)
+
+    # Reflect the real rendered size / condensing in the applied style so the
+    # UI preview and subsequent edits stay in sync with the pixels.
+    if rendered.get("font_size"):
+        applied["font_size"] = int(rendered["font_size"])
+    if rendered.get("squeeze") is not None:
+        applied["squeeze"] = float(rendered["squeeze"])
+    if rendered.get("cell_width"):
+        applied["cell_width"] = float(rendered["cell_width"])
+    if sample.get("actual_core_h"):
+        applied["actual_core_h"] = sample.get("actual_core_h")
+    if edge_soften:
+        applied["edge_soften"] = round(float(edge_soften), 2)
+    if sample.get("solid_frac") is not None:
+        applied["solid_frac"] = sample.get("solid_frac")
 
     _shutil.copy2(out_path, sess / "with_text.png")
 

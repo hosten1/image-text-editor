@@ -91,6 +91,9 @@ class TextOverlay:
         shadow: Optional[dict] = None,
         box_width: Optional[int] = None,
         box_height: Optional[int] = None,
+        target_core_h: Optional[float] = None,
+        edge_soften: Optional[float] = None,
+        cell_width: Optional[float] = None,
     ):
         """
         Render text onto the source image and save to output_path.
@@ -118,6 +121,8 @@ class TextOverlay:
         lh = float(line_height) if line_height and line_height > 0 else 1.2
         spacing = float(letter_spacing or 0.0)
         rot = float(rotation or 0.0)
+        squeeze = 1.0
+        cell_use = 0.0
 
         # ── Auto-fit text to bbox if requested ────────────────
         if fit_bbox and text:
@@ -136,10 +141,72 @@ class TextOverlay:
             if font_size:
                 cap = max(8, int(round(float(font_size) * 1.05)))
                 fitted = min(fitted, cap)
+
+            # ── Height-first matching (narrow-high / condensed originals) ──
+            # A box-only fit picks the font size by WIDTH: text that was
+            # printed narrow & tall (e.g. condensed serif "130/90mmHg",
+            # digits 24px high but only 170px wide) then comes out visibly
+            # smaller than the original.  When the sampler reports the
+            # original's core glyph height, allow the size to grow until the
+            # rendered digits reach that height, and recover the box width by
+            # a horizontal squeeze on the rendered text layer instead.
+            # Only for non-CJK (Latin / digits) text: CJK glyphs are already
+            # ~0.9 em tall, so their column-height metric is dominated by
+            # multi-stroke characters and would trigger bogus squeezes
+            # (e.g. "体检专用章" → 0.45×).
+            if (target_core_h and target_core_h > 4
+                    and not self._is_cjk_text(text)):
+                hs = self._fit_core_size(
+                    text, font_family, float(target_core_h), bold, italic,
+                    letter_spacing=spacing, line_height=lh,
+                )
+                # never let the (taller) size overflow the box height
+                mx = self._max_size_in_height(
+                    text, font_family, target_h, bold, italic,
+                    letter_spacing=spacing, line_height=lh,
+                )
+                hs = min(hs, mx)
+                if hs > fitted:
+                    w_at, _, _ = self._measure_ink(
+                        text, font_family, hs, bold, italic, spacing, lh,
+                    )
+                    sq = (target_w * 0.98) / max(1.0, w_at)
+                    # A fixed-advance original (half-width roman face) is
+                    # reproduced with per-glyph cells instead of squeezing
+                    # the whole line: digits stay un-squashed, only the
+                    # over-wide H / m get condensed inside their cell.
+                    if cell_width and cell_width > 4 and len(text) >= 2:
+                        cell_use = float(cell_width)
+                        fitted = hs
+                    # Reject grotesque distortion — fall back to width fit.
+                    elif sq >= 0.74:
+                        fitted = hs
+                        squeeze = min(1.0, sq)
+                    else:
+                        # Too wide even after squeeze: keep the biggest size
+                        # whose squeezed width stays acceptable, i.e. shrink
+                        # gently from hs towards fitted.
+                        candidate = fitted
+                        for sz in range(hs, fitted, -1):
+                            w_s, _, _ = self._measure_ink(
+                                text, font_family, sz, bold, italic,
+                                spacing, lh,
+                            )
+                            if (target_w * 0.98) / max(1.0, w_s) >= 0.78:
+                                candidate = sz
+                                break
+                        if candidate > fitted:
+                            w_c, _, _ = self._measure_ink(
+                                text, font_family, candidate, bold, italic,
+                                spacing, lh,
+                            )
+                            fitted = candidate
+                            squeeze = min(1.0, (target_w * 0.98) / max(1.0, w_c))
+
             font_size = fitted
             x, y = bx, by
-            log.info("Auto-fit text → size=%dpx for bbox %dx%d",
-                     font_size, target_w, target_h)
+            log.info("Auto-fit text → size=%dpx squeeze=%.2f cell=%.1f for bbox %dx%d",
+                     font_size, squeeze, cell_use, target_w, target_h)
 
         font = self._load_font(font_family, font_size, bold, italic, text)
         rgba_color = self._parse_color(color, opacity)
@@ -153,6 +220,11 @@ class TextOverlay:
         draw = ImageDraw.Draw(layer)
 
         lines = text.split("\n")
+        # Fixed-advance grid width override (half-width roman originals):
+        # the supplied cell_width is in IMAGE pixels, matching what the
+        # sampler measured; keep it as a property of the render.
+        if cell_width and cell_width > 4 and len(lines) == 1:
+            cell_use = float(cell_width)
         # Measure line widths for alignment inside an optional box.
         line_w = []
         for ln in lines:
@@ -163,6 +235,8 @@ class TextOverlay:
                     bbox[2] - bbox[0] + spacing * max(0, len(ln) - 1)
             except Exception:
                 w0 = len(ln) * font_size * 0.6
+            if cell_use > 0:
+                w0 = max(w0, cell_use * len(ln))
             line_w.append(max(1.0, w0))
 
         if box_width and align in ("center", "right", "justify"):
@@ -207,6 +281,16 @@ class TextOverlay:
                     continue
                 lx = _line_x(i) + offset_x
                 ly = py + i * line_h_px + offset_y
+                if (cell_use > 0
+                        and len(lines) == 1 and not is_shadow):
+                    # Fixed-advance grid (half-width roman faces): each
+                    # glyph keeps its natural height and is compressed only
+                    # if wider than the cell.  Shadow pass stays on the
+                    # normal path (a soft shadow does not need cell layout).
+                    self._draw_cell_line(
+                        draw, ln, font, lx, ly, float(cell_use),
+                        fill_color, stroke_width, rgba_stroke, rgba_color)
+                    continue
                 if abs(spacing) < 0.01:
                     kw = {"font": font, "fill": fill_color, "anchor": "la"}
                     if stroke_width > 0 and rgba_stroke and not is_shadow:
@@ -274,6 +358,44 @@ class TextOverlay:
                     sy2 = top + (bot - top) * 0.56
                     draw.line([(lx, sy2), (lx + lw, sy2)], fill=rgba_color, width=decow)
 
+        # ── 3b) Horizontal squeeze for condensed originals ────
+        # When height-first matching had to grow the font beyond the box
+        # width, compress the rendered text horizontally (mimicking a
+        # condensed cut) instead of shrinking the glyphs back down.
+        if squeeze < 0.999:
+            try:
+                bb = layer.getbbox()
+                if bb:
+                    x0b, y0b, x1b, y1b = bb
+                    region = layer.crop(bb)
+                    new_w = max(1, int(round(region.size[0] * squeeze)))
+                    region = region.resize((new_w, region.size[1]),
+                                           Image.LANCZOS)
+                    new_layer = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+                    if align == "center":
+                        anchor = px + bxw / 2.0
+                    elif align == "right":
+                        anchor = px + bxw
+                    else:
+                        anchor = float(x0b)
+                    new_left = int(round(anchor - (anchor - x0b) * squeeze))
+                    new_layer.paste(region, (new_left, y0b))
+                    layer = new_layer
+            except Exception as e:
+                log.debug("squeeze failed: %s", e)
+
+        # ── 3c) Optional edge softening (scan / photo match) ──
+        # A photographed or scanned form blurs every ink edge by ~0.5–1 px.
+        # Rendering replacement text with razor-sharp glyphs makes it pop out
+        # against the softer neighbours.  `edge_soften` (px, from the sampler's
+        # solid-pixel ratio) applies a matching micro-blur to the text layer
+        # ONLY — the background stays untouched.
+        if edge_soften and edge_soften > 0.05:
+            try:
+                layer = layer.filter(ImageFilter.GaussianBlur(radius=edge_soften))
+            except Exception as e:
+                log.debug("edge softening failed: %s", e)
+
         # ── 4) Optional rotation about the layer centre ───────
         if abs(rot) >= 0.05:
             layer = layer.rotate(-rot, resample=Image.BICUBIC, expand=False,
@@ -284,6 +406,18 @@ class TextOverlay:
         out = Image.alpha_composite(base, canvas_layer)
         out.convert("RGBA").save(output_path, "PNG")
         log.info("Text overlay saved → %s (size=%dpx at %d,%d)", output_path, font_size, x, y)
+        # Report what was actually rendered so callers (preview / UI state)
+        # stay in sync with the pixels, e.g. height-first matching may have
+        # grown the size and squeezed the layer horizontally.
+        try:
+            return {
+                "font_size": int(font_size),
+                "squeeze": round(float(squeeze), 3),
+                "cell_width": round(float(cell_use), 2),
+                "position": [int(round(x)), int(round(y))],
+            }
+        except Exception:
+            return {}
 
     def _draw_spaced(self, draw, text: str, x: float, y: float, font,
                      fill, spacing: float, stroke_width: int,
@@ -305,6 +439,246 @@ class TextOverlay:
                 adv = font.getlength(ch) if hasattr(font, "getlength") else font.size * 0.6
             cur += adv + spacing
 
+    def _draw_cell_line(self, draw, text: str, font, x: float, y: float,
+                        cell: float, fill, stroke_width: int,
+                        stroke_color, base_color):
+        """Render one line into a FIXED-ADVANCE grid of *cell* px per char.
+
+        Original prints with half-width ("半角") Latin glyphs — e.g. the
+        SimSun / FangSong roman faces on Chinese forms — advance every
+        character by the same amount.  Proportional faces (Baskerville,
+        Times) give H/m ~1.6–1.7× the digit width and cannot be made to
+        look right by squeezing the whole line (that also squashes the
+        digits, which were already correct).
+
+        Here each glyph is drawn at natural height, horizontally compressed
+        ONLY when its own ink is wider than the cell, and centred in its
+        cell.  Digits short of the cell are never distorted; H and m are
+        condensed individually, exactly like a half-width roman face.
+        """
+        if not text:
+            return
+        # Shared baseline for every glyph in the line: PIL's "ls" anchor
+        # puts the baseline at y+ascent, so digits/caps/H/m all sit on the
+        # same baseline regardless of their own heights.
+        try:
+            asc, _desc = font.getmetrics()
+        except Exception:
+            asc = int(font.size * 0.8)
+        base_y = y + asc
+        for i, ch in enumerate(text):
+            cw = draw.textlength(ch, font=font)
+            k = min(1.0, (cell * 0.96) / max(1.0, cw))
+            cx = x + (i + 0.5) * cell
+            # No compression: draw straight to the layer (keeps kerning and
+            # stroke rendering identical to the non-cell path).
+            if k >= 0.999:
+                lx = cx - cw / 2.0
+                kw = {"font": font, "fill": fill, "anchor": "ls"}
+                if stroke_width > 0 and stroke_color:
+                    kw["stroke_width"] = stroke_width
+                    kw["stroke_fill"] = stroke_color
+                try:
+                    draw.text((lx, base_y), ch, **kw)
+                except Exception:
+                    draw.text((lx, base_y), ch, font=font, fill=fill, anchor="ls")
+                continue
+            # Compress this glyph only: render to a scratch mask, resize its
+            # width, and blit tinted.  Use AA-preserving LANCZOS.
+            try:
+                pad = max(6, int(font.size * 0.5))
+                w0 = max(int(cw), int(font.size)) + pad * 2
+                h0 = int(font.size * 1.8) + pad * 2
+                tmp = Image.new("L", (w0, h0), 0)
+                td = ImageDraw.Draw(tmp)
+                # "ls" anchor at (pad, pad + asc): same baseline as above,
+                # shifted into the scratch bitmap by (pad, pad).
+                td.text((pad, pad + asc), ch, font=font, fill=255, anchor="ls")
+                bb = tmp.getbbox()
+                if bb is None:
+                    continue
+                crop = tmp.crop(bb)
+                nw = max(1, int(round(crop.size[0] * k)))
+                crop = crop.resize((nw, crop.size[1]), Image.LANCZOS)
+                px = int(round(cx - nw / 2.0))
+                # Keep the same baseline: the scratch bitmap's baseline is
+                # at pad+asc, the layer's baseline at base_y = y+asc.
+                py = int(round(base_y - (pad + asc) + bb[1]))
+                self._blit_mask(draw._image, crop, px, py, fill, stroke_width,
+                                stroke_color, base_color)
+            except Exception as e:
+                log.debug("cell glyph failed (%r): %s", ch, e)
+                draw.text((cx - cw / 2.0, base_y), ch, font=font, fill=fill, anchor="ls")
+
+    @staticmethod
+    def _blit_mask(dest: Image.Image, mask: Image.Image, x: int, y: int,
+                   fill, stroke_width: int, stroke_color, base_color):
+        """Alpha-blend an 'L' glyph mask onto RGBA *dest* with *fill* colour.
+
+        If a stroke is requested the mask is dilated by stroke_width px and
+        painted in stroke_color underneath the fill mask.
+        """
+        try:
+            fr, fg, fb, fa = fill
+        except Exception:
+            return
+        ox, oy = max(0, -x), max(0, -y)
+        w = min(mask.size[0] - ox, dest.size[0] - max(0, x))
+        h = min(mask.size[1] - oy, dest.size[1] - max(0, y))
+        if w <= 0 or h <= 0:
+            return
+        sub = mask.crop((ox, oy, ox + w, oy + h))
+        if stroke_width > 0 and stroke_color:
+            try:
+                from PIL import ImageFilter as _IF
+                big = sub.filter(_IF.MaxFilter(stroke_width * 2 + 1))
+                try:
+                    sr, sg, sb, sa = stroke_color
+                except Exception:
+                    sr, sg, sb, sa = 255, 255, 255, 255
+                col_s = Image.new("RGBA", sub.size, (sr, sg, sb, sa))
+                a_s = big.point(lambda v, aa=sa: int(v * aa / 255))
+                dest.paste(col_s, (max(0, x), max(0, y)), a_s)
+            except Exception:
+                pass
+        col = Image.new("RGBA", sub.size, (fr, fg, fb, fa))
+        a = sub.point(lambda v, aa=fa: int(v * aa / 255))
+        dest.paste(col, (max(0, x), max(0, y)), a)
+
+    def _render_ink_mask(self, text: str, font, size: int,
+                         letter_spacing: float = 0.0,
+                         line_height: float = 1.2) -> np.ndarray:
+        """Render *text* to a scratch bitmap and return the tight boolean
+        ink mask (or None when nothing was drawn).
+
+        Rendering per character with explicit advance mirrors `_draw_spaced`
+        exactly, so widths/heights measured here match what is finally drawn.
+        """
+        lines = (text or "").strip("\n").split("\n")
+        if not lines:
+            return None
+        spacing = float(letter_spacing or 0.0)
+        lh_f = float(line_height or 1.2)
+        max_chars = max(len(l) for l in lines) or 1
+        sw = max(32, int(size * max_chars * 1.5 + abs(spacing) * max_chars + 24))
+        sh = max(32, int(size * lh_f * len(lines) + 24))
+        tmp = Image.new("L", (sw, sh), 0)
+        d = ImageDraw.Draw(tmp)
+        cur_y = float(size * 0.3)
+        for ln in lines:
+            cur_x = float(size * 0.3)
+            for ch in ln:
+                d.text((cur_x, cur_y), ch, font=font, fill=255)
+                try:
+                    adv = d.textlength(ch, font=font)
+                except Exception:
+                    adv = getattr(font, "getlength", lambda c: size * 0.6)(ch)
+                cur_x += adv + spacing
+            cur_y += size * lh_f
+        arr = np.asarray(tmp) > 0
+        ys, xs = np.where(arr)
+        if len(xs) == 0:
+            return None
+        return arr[int(ys.min()):int(ys.max()) + 1, int(xs.min()):int(xs.max()) + 1]
+
+    @staticmethod
+    def _core_height_of(mask: np.ndarray) -> float:
+        """p90 of per-column ink heights in a tight boolean mask.
+
+        This approximates the digit / capital height that dominates the
+        visual "size" of a line (ignoring descenders and slashes).
+        """
+        if mask is None or mask.size == 0:
+            return 0.0
+        hs = []
+        for c in range(mask.shape[1]):
+            col = np.where(mask[:, c])[0]
+            if len(col):
+                hs.append(int(col.max() - col.min() + 1))
+        if len(hs) < 3:
+            return 0.0
+        return float(np.percentile(hs, 90))
+
+    def _measure_ink(self, text: str, font_family: str, size: int,
+                     bold: bool, italic: bool,
+                     letter_spacing: float = 0.0,
+                     line_height: float = 1.2):
+        """Return (ink_w, ink_h, core_h) for rendering *text* at *size*."""
+        key = (text, font_family, int(size), bool(bold), bool(italic),
+               round(float(letter_spacing or 0), 3),
+               round(float(line_height or 1.2), 3))
+        cache = getattr(self, "_ink_measure_cache", None)
+        if cache is None:
+            cache = {}
+            self._ink_measure_cache = cache
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+        try:
+            font = self._load_font(font_family, int(size), bold, italic, text)
+            m = self._render_ink_mask(text, font, int(size),
+                                      letter_spacing, line_height)
+        except Exception:
+            m = None
+        if m is None:
+            res = (0.0, 0.0, 0.0)
+        else:
+            res = (float(m.shape[1]), float(m.shape[0]),
+                   self._core_height_of(m))
+        cache[key] = res
+        return res
+
+    def _fit_core_size(self, text: str, font_family: str,
+                       target_core: float, bold: bool, italic: bool,
+                       letter_spacing: float = 0.0,
+                       line_height: float = 1.2) -> int:
+        """Largest font size whose rendered CORE glyph height (digits /
+        capitals) does not exceed *target_core*."""
+        low, high = 6, 400
+        best = 6
+        for _ in range(40):
+            if low > high:
+                break
+            mid = (low + high) // 2
+            try:
+                _, _, ch = self._measure_ink(text, font_family, mid, bold,
+                                             italic, letter_spacing,
+                                             line_height)
+            except Exception:
+                ch = 0.0
+            if ch <= target_core + 0.01:
+                best = mid
+                low = mid + 1
+            else:
+                high = mid - 1
+        return best
+
+    def _max_size_in_height(self, text: str, font_family: str,
+                            target_h: int, bold: bool, italic: bool,
+                            letter_spacing: float = 0.0,
+                            line_height: float = 1.2,
+                            margin: float = 0.95) -> int:
+        """Largest font size whose total rendered ink height fits *target_h*."""
+        budget = target_h * margin
+        low, high = 6, 400
+        best = 6
+        for _ in range(40):
+            if low > high:
+                break
+            mid = (low + high) // 2
+            try:
+                _, h, _ = self._measure_ink(text, font_family, mid, bold,
+                                            italic, letter_spacing,
+                                            line_height)
+            except Exception:
+                h = 0.0
+            if h <= budget:
+                best = mid
+                low = mid + 1
+            else:
+                high = mid - 1
+        return best
+
     def _fit_size(
         self, text: str, font_family: str,
         target_w: int, target_h: int,
@@ -324,50 +698,23 @@ class TextOverlay:
             return max(12, target_h)
 
         text = text.strip("\n")
-        lines = text.split("\n")
         # Search space: 6px → 4× target_h (or wider if text is short)
         low, high = 6, max(target_h * 4, 400)
         best = max(8, min(target_h, 48))
 
         budget_w = target_w * margin
         budget_h = target_h * margin
-        spacing = float(letter_spacing or 0.0)
-
-        max_chars = max(len(l) for l in lines) or 1
-        lh_f = float(line_height or 1.2)
-
-        def _measure(font, size: int):
-            # Render onto a scratch bitmap and take the real ink bbox.
-            # This is exact for any script (CJK / Latin / digits) and
-            # handles tracking consistently with the drawing pass.
-            sw = max(32, int(size * max_chars * 1.5 + abs(spacing) * max_chars + 24))
-            sh = max(32, int(size * lh_f * len(lines) + 24))
-            tmp = Image.new("L", (sw, sh), 0)
-            d = ImageDraw.Draw(tmp)
-            cur_y = float(size * 0.3)
-            for ln in lines:
-                cur_x = float(size * 0.3)
-                for ch in ln:
-                    d.text((cur_x, cur_y), ch, font=font, fill=255)
-                    try:
-                        adv = d.textlength(ch, font=font)
-                    except Exception:
-                        adv = getattr(font, "getlength", lambda c: size * 0.6)(ch)
-                    cur_x += adv + spacing
-                cur_y += size * lh_f
-            arr = np.asarray(tmp)
-            ys, xs = arr.nonzero()
-            if len(xs) == 0:
-                return 0.0, 0.0
-            return float(xs.max() - xs.min() + 1), float(ys.max() - ys.min() + 1)
 
         for _ in range(40):  # cap iterations
             if low > high:
                 break
             mid = (low + high) // 2
             try:
-                font = self._load_font(font_family, mid, bold, italic, text)
-                w, h = _measure(font, mid)
+                w, h, _ = self._measure_ink(text, font_family, mid, bold,
+                                            italic, letter_spacing,
+                                            line_height)
+                if w <= 0 and h <= 0:
+                    w, h = float(target_w), float(target_h)
             except Exception:
                 w, h = float(target_w), float(target_h)
 

@@ -57,7 +57,18 @@
     opacity:        1.0,
     x:              0,
     y:              0,
+    actual_core_h:  0,     // original ink core height (px), 0 = unknown
+    orig_solid_frac: 0,    // original ink solid-pixel ratio (softness)
+    squeeze:        1,     // horizontal condensing factor used for preview
+    cell_width:     0,     // fixed per-char advance (px), 0 = proportional
   };
+
+  // CJK detection (mirrors TextOverlay._is_cjk_char) — height-first fitting is
+  // only applied to non-CJK text, since CJK glyphs are ~0.9em tall and their
+  // column-height metric is dominated by multi-stroke characters.
+  function _hasCjk(s) {
+    return /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/.test(String(s || ''));
+  }
 
   // ── Small helpers ────────────────────────────────────────
   function $(id) { return document.getElementById(id); }
@@ -98,6 +109,17 @@
     st.font_family    = s.best_family || '';
     st.color          = _normColor(s.color, '#000000');
     st.font_size      = _clamp(parseInt(s.font_size, 10) || 48, 6, 400);
+    // Original ink's core glyph height (p90 column height, in image px).
+    // Used by the auto-fit preview to mirror the backend's height-first
+    // matching for narrow/high (condensed) Latin & digit text.
+    st.actual_core_h  = +s.actual_core_h > 0 ? +s.actual_core_h : 0;
+    // Edge softness of the original (scan/photo blur): solid-pixel ratio
+    // in the ink mask, crisp digital art ≈ 0.45, scans ≈ 0.1–0.3.
+    st.orig_solid_frac = +s.solid_frac > 0 ? +s.solid_frac : 0;
+    // Half-width roman detection: original advances every glyph by ONE
+    // fixed cell (SimSun / FangSong ASCII), so H/m must be condensed inside
+    // the cell instead of squeezing the whole line.
+    st.cell_width     = +s.cell_width > 0 ? +s.cell_width : 0;
     st.weight         = parseInt(s.weight, 10) || (s.bold ? 700 : 400);
     st.italic         = !!s.italic;
     st.underline      = !!s.underline;
@@ -134,6 +156,10 @@
       stroke_color:   p.stroke_color || '#ffffff',
       align:          p.align || 'left',
       opacity:        +p.opacity || 1.0,
+      actual_core_h:  +p.actual_core_h > 0 ? +p.actual_core_h : undefined,
+      squeeze:        +p.squeeze > 0 ? +p.squeeze : undefined,
+      cell_width:     +p.cell_width > 0 ? +p.cell_width : undefined,
+      orig_solid_frac: +p.orig_solid_frac > 0 ? +p.orig_solid_frac : undefined,
       shadow: {
         enabled:  !!p.shadow_enabled,
         offset_x: +p.shadow_x || 0,
@@ -366,6 +392,9 @@
     if (a.color) st.color = _normColor(a.color, '#000000');
     if (a.font_size) st.font_size = a.font_size;
     if (a.weight) st.weight = a.weight;
+    if (a.actual_core_h) st.actual_core_h = +a.actual_core_h;
+    if (a.solid_frac) st.orig_solid_frac = +a.solid_frac;
+    if (a.cell_width) st.cell_width = +a.cell_width;
     if (a.italic !== undefined) st.italic = !!a.italic;
     if (a.underline !== undefined) st.underline = !!a.underline;
     if (a.strikethrough !== undefined) st.strikethrough = !!a.strikethrough;
@@ -779,8 +808,10 @@
     for (const ln of lines) maxW = Math.max(maxW, measure(ln));
     let blockH = lineH * lines.length;
 
-    // Auto-fit adjustment (mirrors _fit_size in text_overlay.py)
+    // Auto-fit adjustment (mirrors _fit_size + height-first matching in
+    // text_overlay.py)
     let effFs = fs;
+    let squeeze = 1;
     if (autoFit && boxW && boxH && boxW > 4 && boxH > 4) {
       const scaleW = boxW * 0.95 / Math.max(1, maxW || 1);
       const scaleH = boxH * 0.95 / Math.max(1, blockH || 1);
@@ -793,6 +824,45 @@
         const fsRatio = effFs / fs;
         maxW *= fsRatio;
         blockH *= fsRatio;
+      }
+
+      // Height-first matching for narrow-high (condensed) Latin/digit text:
+      // when the sampler reported the original core glyph height (px, image
+      // space), grow the size until the rendered core height matches, then
+      // recover the box width with a horizontal squeeze.  CJK is excluded.
+      const coreH = +p.actual_core_h || 0;
+      if (coreH > 4 && !_hasCjk(text) && scaleW < scaleH) {
+        // width-fit ratio relative to the requested size
+        const fitRatio = k < 0.995 ? Math.max(0.05, k) : 1;
+        // rendered core height at the requested size, measured from the
+        // actual font (cap/digit height ≈ ascent of "H0")
+        ctxText.font = `${style}${weightCss} ${fs}px ${fontStack(p.font_family)}`;
+        let baseCore = 0;
+        try {
+          const mt = ctxText.measureText('H0');
+          baseCore = (mt.actualBoundingBoxAscent || 0) +
+                     (mt.actualBoundingBoxDescent || 0);
+        } catch (_) { baseCore = 0; }
+        if (!(baseCore > 1)) baseCore = fs * 0.72;
+        const wantCore = coreH * sc;
+        let candFs = fs * (wantCore / baseCore);
+        // never exceed the box height (0.95 margin) nor 3.5× the base size
+        const maxByH = fs * (boxH * 0.95 /
+          Math.max(1, fs * (+p.line_height || 1.2) * lines.length));
+        candFs = Math.min(candFs, maxByH, fs * 3.5);
+        const widthFitFs = fs * fitRatio;
+        if (candFs > widthFitFs + 0.5) {
+          const ratio = candFs / fs;
+          const wAt = maxW * ratio;      // width at the candidate size
+          const sq = (boxW * 0.98) / Math.max(1, wAt);
+          if (sq >= 0.74) {
+            effFs = Math.max(4, candFs);
+            ctxText.font = `${style}${weightCss} ${effFs}px ${fontStack(p.font_family)}`;
+            maxW = wAt;
+            blockH = blockH * (effFs / Math.max(1, fs * fitRatio));
+            squeeze = Math.min(1, sq);
+          }
+        }
       }
     }
     const lineHfinal = effFs * (+p.line_height || 1.2);
@@ -809,6 +879,35 @@
       baseY = (p.y || rg.box[1]) * sc;
     }
 
+    // Width measured at the effective font size (and squeezed width).
+    const effRatio = effFs / Math.max(1, fs);
+    const lineW = (ln) => measure(ln) * effRatio;   // un-squeezed canvas width
+
+    // Fixed-advance grid mirror (text_overlay._draw_cell_line): when the
+    // original line used half-width roman glyphs, lay characters out on a
+    // fixed cell grid (px, scaled to canvas) and condense ONLY over-wide
+    // glyphs inside their cell — digits stay un-squeezed.
+    let cellPx = 0;
+    if (autoFit && !_hasCjk(text) && lines.length === 1 && (+p.cell_width > 4)) {
+      cellPx = (+p.cell_width) * sc;
+    }
+    if (cellPx > 0) squeeze = 1;
+
+    // Edge softening mirror (text_overlay.py edge_soften): scans have soft
+    // ink edges (solid_frac 0.1–0.3), crisp digital art ≈ 0.45+.
+    let softenPx = 0;
+    {
+      let softPx = 0;
+      const sf = +p.orig_solid_frac || 0;
+      if (sf > 0 && sf < 0.42) {
+        softPx = Math.min(0.75, (0.42 - sf) / 0.27 * 0.75);
+      }
+      // Mirror app.py: fixed-advance (cell) rendering caps edge softening at
+      // 0.35 px so condensed glyphs don't get smeared / over-inked.
+      if (cellPx > 0) softPx = Math.min(softPx, 0.35);
+      softenPx = softPx * Math.max(0.5, sc);
+    }
+
     const drawTextPass = (color, sx, sy, isShadow) => {
       ctxText.fillStyle = color;
       const strokeW = (!isShadow && (p.stroke_width || 0) > 0) ? (p.stroke_width * sc * 2) : 0;
@@ -817,6 +916,14 @@
         ctxText.lineWidth = strokeW;
       }
       ctxText.save();
+      if (softenPx > 0.05) ctxText.filter = `blur(${softenPx.toFixed(2)}px)`;
+      if (squeeze < 0.999) {
+        // Horizontal condensing around the block's left edge — mirrors the
+        // LANCZOS squeeze applied to the rendered text layer in text_overlay.
+        ctxText.translate(baseX, 0);
+        ctxText.scale(squeeze, 1);
+        ctxText.translate(-baseX, 0);
+      }
       if (Math.abs(p.rotation || 0) >= 0.05) {
         const cx = baseX + Math.max(maxW / 2, 4);
         const cy = baseY + Math.max(blockH / 2, 4);
@@ -824,11 +931,36 @@
         ctxText.rotate((p.rotation || 0) * Math.PI / 180);
         ctxText.translate(-cx, -cy);
       }
+      const sqInv = squeeze < 0.999 ? squeeze : 1;
       lines.forEach((ln, i) => {
         let x = baseX + sx;
-        if (p.align === 'center' && boxW) x += (boxW - measure(ln) * (effFs / Math.max(1, fs))) / 2;
-        if (p.align === 'right' && boxW) x += boxW - measure(ln) * (effFs / Math.max(1, fs));
+        // Alignment offsets are computed in the pre-squeeze space (the
+        // ctx.scale above maps them into squeezed canvas coordinates).
+        if (p.align === 'center' && boxW) x += (boxW / sqInv - lineW(ln)) / 2;
+        if (p.align === 'right' && boxW) x += boxW / sqInv - lineW(ln);
         const y = baseY + i * lineHfinal + sy;
+        // Fixed-advance grid: centre each glyph in its cell and condense
+        // only glyphs wider than the cell (mirrors _draw_cell_line).  Runs
+        // under the same blur/stroke/rotation transforms as normal text.
+        if (cellPx > 0) {
+          for (let ci = 0; ci < ln.length; ci++) {
+            const ch = ln[ci];
+            const cw = ctxText.measureText(ch).width;
+            const k = Math.min(1, (cellPx * 0.96) / Math.max(1, cw));
+            const cx = x + (ci + 0.5) * cellPx;
+            ctxText.save();
+            if (k < 0.999) {
+              ctxText.translate(cx, 0);
+              ctxText.scale(k, 1);
+              ctxText.translate(-cx, 0);
+            }
+            const gx = cx - cw / 2;
+            if (strokeW > 0) ctxText.strokeText(ch, gx, y);
+            ctxText.fillText(ch, gx, y);
+            ctxText.restore();
+          }
+          return;
+        }
         if (spacingFinal) {
           let cx = x;
           for (const ch of ln) {
@@ -863,11 +995,17 @@
       ctxText.strokeStyle = p.color || '#000000';
       ctxText.lineWidth = Math.max(1, effFs / 16);
       const scaleBack = Math.max(1, fs) / Math.max(1, effFs);
+      const sqInvD = squeeze < 0.999 ? squeeze : 1;
+      if (sqInvD < 1) {
+        ctxText.translate(baseX, 0);
+        ctxText.scale(sqInvD, 1);
+        ctxText.translate(-baseX, 0);
+      }
       lines.forEach((ln, i) => {
-        const lw = measure(ln) * (effFs / Math.max(1, fs));
+        const lw = lineW(ln);
         let x = baseX;
-        if (p.align === 'center' && boxW) x += (boxW - lw) / 2;
-        if (p.align === 'right' && boxW) x += boxW - lw;
+        if (p.align === 'center' && boxW) x += (boxW / sqInvD - lw) / 2;
+        if (p.align === 'right' && boxW) x += boxW / sqInvD - lw;
         const y = baseY + i * lineHfinal;
         if (p.underline) {
           const uy = y + effFs * 1.02;
@@ -1005,6 +1143,8 @@
       fit_bbox:    autoFit ? [x0, y0, x1, y1] : null,
       box_width:   autoFit ? (x1 - x0) : null,
       box_height:  autoFit ? (y1 - y0) : null,
+      target_core_h: (autoFit && +p.actual_core_h > 0) ? +p.actual_core_h : null,
+      cell_width:    (autoFit && +p.cell_width > 0) ? +p.cell_width : null,
     };
     try {
       const r = await fetch('/api/add-text', {
@@ -1032,7 +1172,7 @@
         sampleUrl: null,
         hasSample: true,
         status: 'applied',
-        applied: stylePayload(p),
+        applied: Object.assign(stylePayload(p), d.rendered || {}),
         isNew: true,
       };
       WS.regions.push(region);
