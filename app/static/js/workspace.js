@@ -766,7 +766,9 @@
     if (autoFit && boxW && boxH && boxW > 4 && boxH > 4) {
       const scaleW = boxW * 0.95 / Math.max(1, maxW || 1);
       const scaleH = boxH * 0.95 / Math.max(1, blockH || 1);
-      const k = Math.min(scaleW, scaleH);
+      // Cap growth at 5% (mirrors add_text cap): OCR boxes carry padding, so
+      // filling the whole box would render larger than the original text.
+      const k = Math.min(scaleW, scaleH, 1.05);
       if (k < 0.995 || k > 1.005) {
         effFs = Math.max(4, fs * k);
         ctxText.font = `${style}${weightCss} ${effFs}px ${fontStack(p.font_family)}`;

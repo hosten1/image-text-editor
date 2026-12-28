@@ -124,10 +124,19 @@ class TextOverlay:
             bx, by, bx2, by2 = fit_bbox
             target_w = max(1, bx2 - bx)
             target_h = max(1, by2 - by)
-            font_size = self._fit_size(
+            fitted = self._fit_size(
                 text, font_family, target_w, target_h, bold, italic,
                 letter_spacing=spacing, line_height=lh,
             )
+            # Auto-fit may always SHRINK text (long replacement text), but
+            # must not GROW it much beyond the requested / sampled size: OCR
+            # boxes carry padding around the original ink, so filling the
+            # whole box renders ~15-20% larger than the neighbouring text and
+            # the glyphs crowd the table rules.  Cap growth at 5%.
+            if font_size:
+                cap = max(8, int(round(float(font_size) * 1.05)))
+                fitted = min(fitted, cap)
+            font_size = fitted
             x, y = bx, by
             log.info("Auto-fit text → size=%dpx for bbox %dx%d",
                      font_size, target_w, target_h)

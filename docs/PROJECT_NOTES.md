@@ -304,3 +304,50 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 - 改动文件：`app/mask_utils.py`、`app/font_sampler.py`、`app/text_overlay.py`、`app/app.py`、`app/inpaint.py`、`app/static/css/style.css`、`app/static/js/editor.js`、`app/static/js/i18n.js`、`app/static/js/workspace.js`(新)、`app/templates/index.html`、`tests/test_font_state.py`(新)、`tests/assets/form_health_check.png`(新测试用例)。
 - 约定：改完 `node --check app/static/js/editor.js app/static/js/workspace.js app/static/js/i18n.js`；`source venv_app/bin/activate && python -m pytest -q`（66 passed 基线）；`git commit` 并 `git push origin master`。
 - 注意：`tests/test_font_state.py` 里 `tmp_path` 在本机 pytest 环境会触发沙箱目录 mkdir 冲突，已改用 `tempfile.mkdtemp`；新增测试不要用 pytest 的 `tmp_path` fixture。
+
+## 10. 第四轮修复：替换后效果不佳（LaMa 鬼影 / 字号偏大 / 印章框假下划线）（2026-12-28）
+
+> 用户原话：“先提交哦；貌似替换文字后的效果不是很好”。上一轮提交 `c2e3e09` 之后，本轮全部改动集中解决“替换后看着不对”的三类现象：底图留鬼影残字、新字比周围大一号、盖章区凭空多出下划线/字重偏粗。
+
+### 10.1 根因定位（先做实验，不猜）
+- **LaMa 鬼影**：在 1280×1706 的真实表单上，对 `130/90mmHg` 框 `[317,694,490,726]` 实测：
+  - `refine_box_to_mask(dilate=2)` 的覆盖率 cov≈0.59–0.64 超过 `RECT_FALLBACK_FRAC=0.60`，实际走的是“整框矩形回退”——`region_mask.png` 就是整块矩形；
+  - 对同一块矩形，dilate=2..6 的 mask 送进 IOPaint 后**输出逐字节相同**：IOPaint 的 `hd_strategy="Crop"` 会按 mask 的轮廓包围盒裁剪、在内部做 padding 推理再整块贴回，mask 细节被忽略、只要包围盒相近结果就一样；
+  - 结论：靠调 `dilate`/`pad`/矩形形状救不了 LaMa；文档/表单这类**平坦纸面**根本不该走生成模型。
+- **字号偏大**：采样字号（30–35）本来接近真实，但 `add_text(auto_fit=True)` 与前端 `renderPreview` 的 auto-fit 会把文字**放大**填满 OCR 框（框中带 padding），实际渲染成 36–41px，比原字大 15–20% 并贴到表格线。
+- **盖章区假下划线/字重 700**：红章“所查项目未见异常”的矩形红框被 `refine_box_to_mask` 判成整框（cov=1.0），`sample()` 把红框底边当成了下划线（行覆盖率 ≥0.55），左右竖框拉高了 density（0.30→weight 700），取色也偏紫（`#937c98`）。
+
+### 10.2 修复 A：平坦纸面直接拟合填充（`app/mask_utils.py` + `/api/replace-region`）
+- 新增 `_fill_mask_from_box(img, box, grow, protect_rules)`：以 `grow = clamp(round(box_h*0.16), 2, 8)` 外扩的矩形为填充区（印刷字形常探出 OCR 紧框 2–6px），并减去 `keep_rules_crossing_box(detect_form_rules(...))` 的穿框表格线。
+- 新增 `paper_surface_fill(img_rgb, mask, margin=40, deg=2)`：对框周围未遮罩、且非彩色墨迹（`_colored_ink`）的纸面像素做二次多项式曲面拟合（`[1,u,v,u²,uv,v²]`，3 轮 MAD 鲁棒剔除离群点），把拟合面填进遮罩像素。返回 `(filled_rgb, stats)`；若拟合残差 `rms > PAPER_FILL_MAX_RMS(4.0)` 或 `p95 > PAPER_FILL_MAX_P95(9.0)` 判为 `not_flat`，返回 `None` 交给 IOPaint。
+- 新增 `paper_fill_for_box(...)` 包装（返回 `(filled, used_mask, stats)`）。
+- `app/app.py` `/api/replace-region` 第 3 步：先 `paper_fill_for_box`，成功则 `inpainted.png = 拟合结果`（不调 IOPaint，实测 ≈10–45ms），失败才回退 `iopaint.inpaint`。`region_mask.png` 在成功后保存的是实际填充掩膜，便于排查。
+- 实测（1280 表单）：所有框 rms 0.5–2.9 / p95 1.0–4.6，10 个框替换后肉眼无鬼影、无残字、表格线完整；合成噪声图 rms 4.8 / p95 9.5、正弦纹理图 rms 10.0 → 被正确拒绝并走 LaMa。
+
+### 10.3 修复 B：字体识别改为逐字滑窗 NCC（`app/font_sampler.py`）
+- 旧 `_match_fonts`（28×28 归一化软 IoU + 连通域/等分切字）区分力差，印刷宋体常被判成 STHeiti/Hiragino，拉丁文本被 Andale Mono/Menlo 抢走；旧切字 helper（`_split_char_cells`/`_split_equal_cells`/`_norm_glyph`/`_render_char`）**已删除**。
+- 新实现：
+  - 候选字体：CJK 文本用 `self._face_index(path, text)` 过滤（真正覆盖该文本的字体，通常 5–10 个）；拉丁文本用精选白名单 `LATIN_FONT_CANDIDATES`（Times New Roman/Times/Georgia/Palatino/Baskerville/Garamond/Book Antiqua/Cambria/Constantia/Iowan Old Style/Arial/Arial Narrow/Helvetica/Helvetica Neue/Verdana/Tahoma/Trebuchet MS/Calibri/Avenir/Avenir Next/Courier New/Menlo/Monaco/Andale Mono/Courier，**精确名小写匹配**）；排除 symbol/emoji/stix/math 等装饰字体。
+  - 打分 `_slide_glyph_score`：对每个字符，把候选字体在 3× 参考字号渲染成 float alpha glyph（`_glyph_alpha`：`ImageFont.truetype(path, size, index)`，L 画布，`>0.12` 紧裁，`GaussianBlur σ=0.8`），在墨迹 alpha 覆盖率图 `A`（`sample()` 传入的 `ink_alpha`，紧裁到一个墨迹 bbox）上用 `cv2.matchTemplate(A, glyph, TM_CCOEFF_NORMED).max()` 取最佳位置；字号阶梯 `font_size*(0.72,0.80,0.88,0.95,1.0,1.05,1.10)`，逐字取最优，再对字符平均。最多取前 8 个非空字符。
+  - CJK 分数校正：名字含 song/heiti/hiragino/pingfang/kaiti/fangsong/noto cjk/stheiti/stson → **+0.04**；arial unicode/nisc18030/lastresort → **−0.06**。
+  - `sample()` 把 `ink_alpha=alpha` 传给 `_match_fonts`；匹配到后 `is_serif = _family_is_serif(best_family, is_serif)`（新增：名字含 song/stson/ming/times/georgia/palatino/baskerville/garamond/cambria/constantia/serif/roman/antiqua 且不含 sans/gothic/heiti → True；含 heiti/stheiti/hiragino sans/pingfang/gothic/sans/arial/helvetica/verdana/tahoma/menlo/monaco/courier/andale → False；否则沿用启发式）。
+- 1280 表单实测：女/罗永艳/陕西安康/血常规/房性心律/心肺/结论/姓名 → **Songti**（0.82–0.89），标题与体检时间 → **STHeiti Medium**（0.79–0.85），130/90mmHg → Baskerville 0.875、169cm → Baskerville 0.853、58kg → Georgia 0.754；`is_serif` 宋/黑分离正确。518 资产 `陕西安康` 仍 10–22px、matches 含 song/heiti/hiragino（测试保持通过）。
+
+### 10.4 修复 C：auto-fit 只缩不放（`app/text_overlay.py` + `app/static/js/workspace.js`）
+- `add_text` 的 `fit_bbox` 分支：`fitted = _fit_size(...)`，再用 `min(fitted, round(font_size*1.05))` 封顶——长文本仍可缩小，但绝不因 OCR 框带 padding 而放大；前端 `renderPreview` 的 auto-fit 系数同样加 `Math.min(..., 1.05)` 上限。
+- 效果：罗永艳→张三 30→36（原 40），陕西安康→西安市 41→36，血常规 40→36，与周围原字大小一致。
+
+### 10.5 修复 D：剥离印章框/文本框（`app/font_sampler.py`）
+- 新增 `@staticmethod _strip_box_frame(mask)`：在墨迹紧裁 bbox 上按行/列覆盖率从四边向内剥离连续高覆盖线（阈值 0.55，逐行/逐列直到跌破），即“红章矩形框 / 文本框线 / 下划线框”；若剥离后剩余墨迹 <60 px 或 < 原墨 45% 则放弃（保护单字与真实下划线文本）。`sample()` 在 `_clean_text_mask` 之后调用它，再取色/算 density/装饰检测。
+- 同时修 `_detect_decorations`：行覆盖率的分母由 crop 宽改为**墨迹宽**（`iw`），避免宽 crop 里短文字行永远达不到 0.55 阈值（也避免印章框被误判）。
+- 实测：所查项目未见异常 `underline=False`、weight 700→500、density 0.30→0.26；体检时间/性别/心电图/体检专用章均无误报下划线。盖章字取色仍为红章油墨色（`#927c98`，因原字本身就是红章印泥），属预期。
+
+### 10.6 端到端验证（1280×1706 表单，`/api/replace-region` 连续替换）
+- 女→男、罗永艳→张三、陕西安康→西安市、130/90mmHg→125/76mmHg、血常规未见明显异常→血常规大致正常、房性心律→窦性心律、心肺隔未见明显异常→心肺未见异常、体检时间 12月24日→12月28日：8 处全部 200，字体/大小/颜色与原文一致，无鬼影，表格线完好；红章/印章区未被误改。
+- 518×680 资产：陕西安康→西安市（STHeiti Light 13px，与周边一致）。
+- 单次 replace-region 端到端 ≈2.3s（其中采样字体匹配为主，IOPaint 已不参与平坦纸面）。
+
+### 10.7 测试与交接
+- `tests/test_font_state.py` 新增 6 项（共 71 passed）：`test_paper_fill_removes_ink_on_flat_paper`、`test_paper_fill_rejects_textured_photo`、`test_strip_box_frame_removes_frame_keeps_glyphs`、`test_strip_box_frame_keeps_plain_text_untouched`、`test_add_text_auto_fit_does_not_grow_beyond_requested_size`（+ 原 66 项）。
+- 改动文件：`app/mask_utils.py`（纸面填充）、`app/font_sampler.py`（新 _match_fonts / _strip_box_frame / _family_is_serif / 删死代码）、`app/app.py`（replace-region 纸面填充优先）、`app/text_overlay.py`（auto-fit 上限）、`app/static/js/workspace.js`（预览 auto-fit 上限）、`tests/test_font_state.py`。
+- 未改：`/api/inpaint`、`/api/auto-replace`、`/api/batch/process`、`word_replace.py` 仍全部走 IOPaint（后续可按同样思路接纸面填充）。

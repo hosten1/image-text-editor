@@ -345,3 +345,82 @@ def test_form_asset_analyze_fields():
     assert abs(res["rotation"]) < 1.0
     fams = [x["family"].lower() for x in res["matches"]]
     assert any(k in " ".join(fams) for k in ("song", "heiti", "hiragino")), fams
+
+
+# ── Flat-paper fill (fast, ghost-free erase) ─────────────────
+def test_paper_fill_removes_ink_on_flat_paper():
+    from mask_utils import paper_fill_for_box
+    rng = np.random.default_rng(7)
+    img = np.full((160, 240, 3), 205, dtype=np.uint8)
+    img[:, :, 2] = 228                      # bluish paper cast
+    img = np.clip(img.astype(np.int16) +
+                  rng.integers(-2, 3, img.shape), 0, 255).astype(np.uint8)
+    # draw dark text strokes
+    cv2.putText(img, "TEST", (40, 95), cv2.FONT_HERSHEY_SIMPLEX, 1.4,
+                (60, 60, 70), 3, cv2.LINE_AA)
+    box = [30, 55, 200, 110]
+    out, m, stats = paper_fill_for_box(img, box)
+    assert out is not None, stats
+    assert stats.get("filled_px", 0) > 200
+    # no dark stroke pixels remain inside the filled mask
+    filled = (m > 0)
+    assert out[filled].min() > 150
+    # far-away paper untouched
+    assert np.array_equal(out[:40], img[:40])
+
+
+def test_paper_fill_rejects_textured_photo():
+    from mask_utils import paper_fill_for_box
+    yy, xx = np.mgrid[0:180, 0:260]
+    tex = (np.sin(xx * 0.35) * 40 + np.sin(yy * 0.27) * 35).astype(np.float32)
+    img = np.clip(128 + tex, 0, 255).astype(np.uint8)
+    img = np.stack([img, img, img], axis=2)
+    out, _, stats = paper_fill_for_box(img, [60, 60, 200, 120])
+    assert out is None, stats
+    assert stats.get("reason") == "not_flat"
+
+
+# ── Stamp / box frame stripping ──────────────────────────────
+def test_strip_box_frame_removes_frame_keeps_glyphs():
+    # 4 glyph blocks inside a 1-px frame
+    mask = np.zeros((40, 120), dtype=np.uint8)
+    for gx in range(12, 100, 22):
+        mask[12:28, gx:gx + 14] = 255
+    mask[8, 8:112] = 255          # top frame
+    mask[31, 8:112] = 255         # bottom frame (looks like underline)
+    mask[8:32, 8] = 255           # left frame
+    mask[8:32, 111] = 255         # right frame
+    out = FontSampler._strip_box_frame(mask)
+    kept = (out > 0).sum()
+    glyphs = 4 * 16 * 14
+    assert kept >= glyphs * 0.95, kept
+    # frame rows / columns must be gone
+    assert out[8, :].sum() == 0 and out[31, :].sum() == 0
+    assert out[:, 8].sum() == 0 and out[:, 111].sum() == 0
+
+
+def test_strip_box_frame_keeps_plain_text_untouched():
+    mask = np.zeros((40, 120), dtype=np.uint8)
+    for gx in range(10, 100, 22):
+        mask[10:26, gx:gx + 14] = 255
+    out = FontSampler._strip_box_frame(mask)
+    assert int((out > 0).sum()) == int((mask > 0).sum())
+
+
+def test_add_text_auto_fit_does_not_grow_beyond_requested_size():
+    import tempfile
+    tmp = Path(tempfile.mkdtemp(prefix="ite_ov2_"))
+    src = tmp / "src.png"
+    Image.new("RGB", (220, 120), (235, 235, 235)).save(src)
+    out = tmp / "out.png"
+    t = TextOverlay()
+    # a padded OCR box around short text: auto-fit must not blow the size up
+    t.add_text(src, out, "西安市", x=40, y=30, font_size=20,
+               font_family="Songti", color="#222222", weight=400,
+               fit_bbox=(40, 30, 160, 80))
+    a = np.array(Image.open(out).convert("RGB")).astype(int)
+    diff = np.abs(a - 235).sum(axis=2) > 30
+    ys, xs = np.where(diff)
+    ink_h = ys.max() - ys.min() + 1
+    # 20px Songti CJK ink height ≈ 18-19px; a 20% growth would be >22px
+    assert 12 <= ink_h <= 21, ink_h

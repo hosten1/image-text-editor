@@ -104,52 +104,65 @@ class FontSampler:
         if not inside.any():
             return self._empty_result()
 
-        # ── Robust text-pixel detection via Otsu inside mask ──
-        # The mask might be LOOSE (covers more than just text). We need
-        # to find the ACTUAL text pixels (high-contrast minority class).
-        gray = cv2.cvtColor(crop_img, cv2.COLOR_RGB2GRAY) if crop_img.ndim == 3 else crop_img
-        inside_vals = gray[inside]
-
-        # Otsu threshold on the in-mask region
-        try:
-            if inside_vals.size == 0:
-                raise ValueError("empty mask region")
-            otsu_thresh_val, _ = cv2.threshold(
-                inside_vals.reshape(-1, 1).astype(np.uint8),
-                0, 255,
-                cv2.THRESH_BINARY + cv2.THRESH_OTSU
-            )
-            otsu_thresh_val = float(otsu_thresh_val)
-        except Exception:
-            otsu_thresh_val = 128.0
-
-        # Decide which side is "text": the class farther from the background
-        # colour. Works for both loose rectangle masks (text = minority) and
-        # tight stroke masks (text = majority inside the mask).
+        # ── Relative ink coverage (alpha) map ────────────────
+        # Real scans / photos blend ink with paper (anti-aliasing, faded
+        # print, low-res upsampling).  A binary Otsu split inside the mask
+        # throws that coverage information away: it keeps only the darkest
+        # core pixels, so the ink bbox shrinks, the density inflates (→ bold)
+        # and the sampled colour is too dark.  Project every pixel onto the
+        # paper → ink colour axis to get a 0..1 coverage map instead.
+        if crop_img.ndim == 2:
+            rgb_f = np.repeat(crop_img[:, :, None], 3, axis=2).astype(np.float32)
+        else:
+            rgb_f = crop_img[:, :, :3].astype(np.float32)
         outside = ~inside
         if outside.any():
-            bg_ref = np.median(crop_img[outside], axis=0).astype(np.float64)
+            bg_ref = np.median(rgb_f[outside], axis=0).astype(np.float64)
         else:
-            bg_ref = np.array([255.0, 255.0, 255.0])
-        dark_in_mask  = (gray < otsu_thresh_val) & inside
-        light_in_mask = (gray >= otsu_thresh_val) & inside
-
-        def _cls_dist(m):
-            if not m.any():
-                return -1.0
-            return float(np.linalg.norm(np.median(crop_img[m], axis=0) - bg_ref))
-
-        if _cls_dist(dark_in_mask) >= _cls_dist(light_in_mask):
-            text_pixel_mask = dark_in_mask
-            bg_pixel_mask   = light_in_mask
+            bg_ref = np.percentile(
+                rgb_f.reshape(-1, 3), 85, axis=0).astype(np.float64)
+        in_px = rgb_f[inside]
+        d_from_bg = np.linalg.norm(in_px - bg_ref.astype(np.float32), axis=1)
+        k_core = max(3, len(d_from_bg) // 20)
+        core_idx = np.argsort(-d_from_bg)[:k_core]
+        ink_ref = np.median(in_px[core_idx], axis=0).astype(np.float64)
+        v_dir = (ink_ref - bg_ref).astype(np.float32)
+        denom = float((v_dir ** 2).sum())
+        if denom < 64.0:
+            alpha = np.zeros(rgb_f.shape[:2], dtype=np.float32)
         else:
-            text_pixel_mask = light_in_mask
-            bg_pixel_mask   = dark_in_mask
+            alpha = ((rgb_f - bg_ref.astype(np.float32)) @ v_dir) / denom
+            alpha = np.clip(alpha, 0.0, 1.0).astype(np.float32)
+        alpha[~inside] = 0.0
 
-        # Need enough text pixels for analysis (else fall back to mask)
-        if text_pixel_mask.sum() < 20:
-            text_pixel_mask = inside
-            bg_pixel_mask   = ~inside
+        # Text pixels = meaningful coverage inside the mask.
+        text_pixel_mask = (alpha >= 0.30) & inside
+        if int(text_pixel_mask.sum()) < 20:
+            # Degenerate coverage (nearly flat patch) → Otsu fallback.
+            gray = cv2.cvtColor(crop_img, cv2.COLOR_RGB2GRAY) if crop_img.ndim == 3 else crop_img
+            inside_vals = gray[inside]
+            try:
+                otsu_thresh_val, _ = cv2.threshold(
+                    inside_vals.reshape(-1, 1).astype(np.uint8),
+                    0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+                otsu_thresh_val = float(otsu_thresh_val)
+            except Exception:
+                otsu_thresh_val = 128.0
+            dark_in_mask = (gray < otsu_thresh_val) & inside
+            light_in_mask = (gray >= otsu_thresh_val) & inside
+
+            def _cls_dist(m):
+                if not m.any():
+                    return -1.0
+                return float(np.linalg.norm(
+                    np.median(rgb_f[m], axis=0) - bg_ref.astype(np.float32)))
+
+            if _cls_dist(dark_in_mask) >= _cls_dist(light_in_mask):
+                text_pixel_mask = dark_in_mask
+            else:
+                text_pixel_mask = light_in_mask
+            if int(text_pixel_mask.sum()) < 20:
+                text_pixel_mask = inside
 
         # ── Strip table ruling lines from the text mask ──────
         # OCR boxes on real forms regularly include a 1-px table line that
@@ -159,26 +172,27 @@ class FontSampler:
         # geometric estimate.
         text_pixel_mask = self._clean_text_mask(text_pixel_mask)
 
-        text_pixels = crop_img[text_pixel_mask]
-        bg_pixels   = crop_img[bg_pixel_mask] if bg_pixel_mask.any() else None
+        # ── Strip box/stamp frames around the text ───────────
+        # Read seals (red inspection stamps) and boxed labels have a thin
+        # frame around the glyphs.  The frame survives _clean_text_mask
+        # (it touches the glyphs), then masquerades as a bottom underline,
+        # inflates stroke density (weight 700) and skews colour sampling.
+        text_pixel_mask = self._strip_box_frame(text_pixel_mask)
 
-        # Take the extreme third of text pixels AWAY from the background
-        # (darkest for dark-on-light text, brightest for light-on-dark text).
-        if len(text_pixels) > 0:
-            brightnesses = text_pixels.mean(axis=1)
-            sorted_idx = np.argsort(brightnesses)
-            keep = (sorted_idx[:max(1, len(sorted_idx) // 3)]
-                    if bg_ref.mean() >= 128 else
-                    sorted_idx[-max(1, len(sorted_idx) // 3):])
-            text_color = tuple(int(c) for c in np.median(text_pixels[keep], axis=0))
+        # Ink colour = median of the most-covered pixels (alpha >= 0.75);
+        # falls back to the core colour when the print is very faded.
+        strong = text_pixel_mask & (alpha >= 0.75)
+        if int(strong.sum()) >= 5:
+            text_color = tuple(int(c) for c in np.median(crop_img[strong], axis=0))
+        elif int(text_pixel_mask.sum()) > 0:
+            text_color = tuple(int(c) for c in np.round(ink_ref))
         else:
             text_color = self._dominant_color(crop_img[inside], None)
 
-        bg_color = (
-            tuple(int(c) for c in np.median(bg_pixels, axis=0))
-            if bg_pixels is not None and len(bg_pixels) else
-            tuple(int(c) for c in bg_ref)
-        )
+        if outside.any():
+            bg_color = tuple(int(c) for c in np.median(crop_img[outside], axis=0))
+        else:
+            bg_color = tuple(int(c) for c in np.round(bg_ref))
 
         # ── ACTUAL text bbox (from text pixels, not mask) ────
         ty, tx = np.where(text_pixel_mask)
@@ -280,7 +294,7 @@ class FontSampler:
         font_matches = self._match_fonts(
             crop_img, crop_mask, font_size, text_color, bg_color,
             top_n=n_font_matches, ocr_text=local_text,
-            text_pixel_mask=text_pixel_mask,
+            text_pixel_mask=text_pixel_mask, ink_alpha=alpha,
         )
 
         # Pick top family from local matching as initial guess
@@ -288,6 +302,12 @@ class FontSampler:
             best_family = font_matches[0]["family"]
         else:
             best_family = self._pick_default_family(is_serif, local_text)
+
+        # Serif flag: measured stroke contrast is noisy at small sizes, so
+        # once a font family is matched use its classification; otherwise
+        # fall back to the heuristic.
+        if font_matches:
+            is_serif = self._family_is_serif(best_family, is_serif)
 
         # ── Groq vision LLM (font ID + OCR, optional) ────────
         groq_info = self._groq_identify(sample_out)
@@ -521,6 +541,24 @@ class FontSampler:
                 return family   # return the canonical name we passed in
         return None
 
+    @staticmethod
+    def _family_is_serif(family: str, default: bool = False) -> bool:
+        """Classify a family name as serif/sans (Songti/Times → serif)."""
+        nm = (family or "").lower()
+        if any(k in nm for k in ("song", "stson", "ming", "mincho", "明朝",
+                                 "times", "georgia", "palatino", "baskerville",
+                                 "garamond", "cambria", "constantia", "serif",
+                                 "roman", "antiqua", "century", "bodoni")):
+            if "sans" in nm or "gothic" in nm or "heiti" in nm:
+                return False
+            return True
+        if any(k in nm for k in ("heiti", "stheiti", "hiragino sans", "pingfang",
+                                 "gothic", "sans", "arial", "helvetica",
+                                 "verdana", "tahoma", "menlo", "monaco",
+                                 "courier", "andale")):
+            return False
+        return bool(default)
+
     def _pick_default_family(self, is_serif: bool, text: str = "") -> str:
         """Pick a sensible default family that is actually installed here.
 
@@ -702,6 +740,56 @@ class FontSampler:
         return out_bool.astype(np.uint8) * 255
 
     @staticmethod
+    def _strip_box_frame(mask: np.ndarray) -> np.ndarray:
+        """Drop a thin rectangular frame hugging the glyph band.
+
+        A frame line shows up as rows / columns on the EDGE of the ink
+        bbox whose coverage is nearly the full bbox extent (a normal text
+        line never has >55% of its column height filled on its outermost
+        row / column).  Removed only when plenty of glyph ink remains, so
+        a single glyph or a genuinely underlined box is not damaged.
+        """
+        m = mask.astype(bool)
+        if int(m.sum()) < 80:
+            return mask
+        ys, xs = np.where(m)
+        y0, y1 = int(ys.min()), int(ys.max())
+        x0, x1 = int(xs.min()), int(xs.max())
+        hh, ww = y1 - y0 + 1, x1 - x0 + 1
+        if hh < 12 or ww < 24:
+            return mask
+        sub = m[y0:y1 + 1, x0:x1 + 1]
+        row_cov = sub.sum(axis=1) / float(ww)
+        col_cov = sub.sum(axis=0) / float(hh)
+        drop = np.zeros_like(sub)
+        # Walk inward from each edge only while the line-like coverage
+        # holds: frames are 1–5 px thick.  A fixed band would clip real
+        # glyph strokes near the edge (CJK vertical strokes can hit 0.55
+        # coverage on their own).
+        for seq in (range(0, min(hh, max(6, hh // 4))),
+                    range(hh - 1, max(-1, hh - 1 - max(6, hh // 4)), -1)):
+            for r in seq:
+                if row_cov[r] < 0.55:
+                    break
+                if not drop[r].all():
+                    drop[r, :] = True
+        for seq in (range(0, min(ww, max(6, ww // 5))),
+                    range(ww - 1, max(-1, ww - 1 - max(6, ww // 5)), -1)):
+            for c in seq:
+                if col_cov[c] < 0.55:
+                    break
+                drop[:, c] = True
+        if not drop.any():
+            return mask
+        kept = sub & ~drop
+        # Never strip so much that the glyphs disappear.
+        if int(kept.sum()) < 60 or int(kept.sum()) < 0.45 * int(sub.sum()):
+            return mask
+        out = m.copy()
+        out[y0:y1 + 1, x0:x1 + 1] = kept
+        return out.astype(mask.dtype) if mask.dtype != bool else out
+
+    @staticmethod
     def _empty_result() -> dict:
         return {
             "color": "#000000", "bg_color": "#ffffff",
@@ -785,8 +873,18 @@ class FontSampler:
         res = {"underline": False, "strikethrough": False}
         if m.sum() < 50 or m.shape[0] < 12:
             return res
-        h, w = m.shape
-        row_cov = m.sum(axis=1).astype(np.float64) / float(w)
+        # A rule-like horizontal stroke must sit at the very bottom (or
+        # mid) of the ink box and span nearly the whole width.  Normalise
+        # the row coverage by the ink WIDTH, not the crop width: the crop
+        # carries padding + the mask bbox, so a short glyph line in a wide
+        # box never reaches the coverage threshold (a red-stamp frame
+        # around text did, and produced a phantom underline).
+        ys, xs = np.where(m)
+        iw = int(xs.max() - xs.min() + 1)
+        if iw < 12:
+            return res
+        h = m.shape[0]
+        row_cov = m.sum(axis=1).astype(np.float64) / float(iw)
 
         def _has_run(lo: int, hi: int) -> bool:
             lo = max(0, lo); hi = min(h, hi)
@@ -1182,6 +1280,18 @@ class FontSampler:
         return best
 
     # ── Font matching ────────────────────────────────────────
+    # Curated Latin candidates: the macOS font dir has 300+ faces, most of
+    # them display / script / non-Latin faces that are never printed form
+    # text.  Restricting the Latin search to common document faces keeps the
+    # slide template matching fast and avoids absurd winners.
+    LATIN_FONT_CANDIDATES = (
+        "Times New Roman", "Times", "Georgia", "Palatino", "Baskerville",
+        "Garamond", "Book Antiqua", "Cambria", "Constantia", "Iowan Old Style",
+        "Arial", "Arial Narrow", "Helvetica", "Helvetica Neue", "Verdana",
+        "Tahoma", "Trebuchet MS", "Calibri", "Avenir", "Avenir Next",
+        "Courier New", "Menlo", "Monaco", "Andale Mono", "Courier",
+    )
+
     def _match_fonts(
         self,
         crop_img:  np.ndarray,
@@ -1192,192 +1302,149 @@ class FontSampler:
         top_n: int = 5,
         ocr_text: str = "",
         text_pixel_mask: Optional[np.ndarray] = None,
+        ink_alpha: Optional[np.ndarray] = None,
     ) -> list:
         """
-        Identify the font by rendering the OCR'd text in every installed font
-        and comparing glyph shapes against the original text ink mask.
+        Identify the font by rendering the OCR'd text in candidate fonts and
+        sliding each rendered glyph over the original ink-coverage map with
+        normalised cross-correlation (NCC, `cv2.matchTemplate`).
 
-        Comparison is per character (each character's ink bbox is normalised
-        before IoU) so different letter-spacing / word-spacing between the
-        candidate font and the original does not ruin the score.
-        Returns [] when no OCR text is available.
+        Why sliding NCC rather than per-cell IoU:
+          * Cell splitting (equal-width columns) is off by 1–2 px on scanned
+            prints and the glyph cells clip neighbour ink → IoU collapses
+            for every font and the ranking becomes noise (Heiti often beat
+            Songti on printed serif text).
+          * Sliding a tight rendered glyph over the coverage map does not
+            depend on cell alignment at all; the best position is found per
+            glyph.  A true face reaches 0.75–0.88 on real form photos while
+            other faces stay ≈0.55–0.70, and fake fonts (thin sans for a
+            serif print) drop clearly.
         """
         lines = (ocr_text or "").strip().splitlines()
         text = lines[0].strip() if lines else ""
         if not text:
             return []
 
-        # Original ink mask (crop-local, tight to ink)
-        if text_pixel_mask is not None:
-            orig = text_pixel_mask.astype(np.uint8)
-        else:
-            orig = (crop_mask > 32).astype(np.uint8)
-        ys, xs = np.where(orig > 0)
+        # Ink coverage map (crop-local, 0..1) — matches what the sampler
+        # measured and keeps anti-aliased / faded strokes weighted properly.
+        if ink_alpha is None:
+            if text_pixel_mask is not None:
+                ink_alpha = text_pixel_mask.astype(np.float32)
+            else:
+                ink_alpha = (crop_mask > 32).astype(np.float32)
+        a = np.asarray(ink_alpha, dtype=np.float32)
+        ys, xs = np.where(a > 0.25)
         if len(xs) < 20:
             return []
-        ox0, ox1 = int(xs.min()), int(xs.max()) + 1
-        oy0, oy1 = int(ys.min()), int(ys.max()) + 1
-        orig = orig[oy0:oy1, ox0:ox1]
-        H, W = orig.shape
+        a = a[int(ys.min()):int(ys.max()) + 1, int(xs.min()):int(xs.max()) + 1]
+        H, W = a.shape
         if H < 6 or W < 6:
             return []
-        orig_aspect = W / float(H)
 
-        # ── Split original mask into per-character cells (column projection) ──
         chars = [c for c in text if not c.isspace()]
-        cells = self._split_char_cells(orig, chars)
-        use_cells = cells is not None
-        if not use_cells:
-            cells = []
+        if not chars:
+            return []
+        if len(chars) > 8:
+            chars = chars[:8]
+        has_cjk = self._contains_cjk(text)
 
         font_map = self.text_tool._get_font_map()
         skip = ("symbol", "emoji", "webding", "wingding", "dingbat",
                 "zapf", "stix", "math", "ornaments", "noto music",
                 "lastresort", "last resort")
-        size = max(16, int(font_size))
-        canvas_w = max(size * (len(text) + 2), size * 4)
-        canvas_h = size * 3
-        has_cjk = self._contains_cjk(text)
-
-        scores = []
+        cands = []
         for name, path in font_map.items():
             if any(k in name.lower() for k in skip):
                 continue
-            # Glyph-coverage filter: fonts lacking any character of the OCR
-            # text cannot be the original face (they'd render tofu).  When
-            # fontTools is unavailable coverage is unknown → keep the font.
-            face_idx = self._face_index(path, text, bold=False)
-            if face_idx is None:
-                continue
-            try:
-                font = ImageFont.truetype(str(path), size, index=face_idx)
-            except Exception:
-                try:
-                    font = ImageFont.truetype(str(path), size)
-                except Exception:
+            if has_cjk:
+                # CJK text: only fonts that cover the characters can be
+                # the original face (usually 5–10 of 370 installed).
+                idx = self._face_index(path, text, bold=False)
+                if idx is None:
                     continue
-
-            if use_cells:
-                ious = []
-                for ch, cell in cells:
-                    arr = self._render_char(font, ch, size)
-                    if arr is None:
-                        ious = None
-                        break
-                    ch_h, ch_w = cell.shape
-                    ra = arr.shape[1] / float(max(1, arr.shape[0]))
-                    ca = ch_w / float(max(1, ch_h))
-                    if ra > ca * 2.2 or ra < ca / 2.2:
-                        ious.append(0.0)
-                        continue
-                    rr = cv2.resize(
-                        (arr * 255).astype(np.uint8), (ch_w, ch_h),
-                        interpolation=cv2.INTER_AREA,
-                    )
-                    rb = (rr > 100).astype(np.uint8)
-                    inter = int((rb & cell).sum())
-                    union = int((rb | cell).sum())
-                    ious.append(inter / union if union else 0.0)
-                if ious is None:
-                    continue
-                score = float(np.mean(ious)) if ious else 0.0
-                iou = score
+                cands.append((name, str(path), idx))
             else:
-                # Fallback: whole-string comparison
-                try:
-                    tmp = Image.new("L", (canvas_w, canvas_h), 0)
-                    ImageDraw.Draw(tmp).text((size, size), text, font=font, fill=255)
-                    arr = np.array(tmp)
-                except Exception:
+                exact = name.strip().lower()
+                if exact not in self._latin_candidates_lower():
                     continue
-                rys, rxs = np.where(arr > 60)
-                if len(rxs) < 20:
+                idx = self._face_index(path, text, bold=False)
+                if idx is None:
                     continue
-                arr = arr[int(rys.min()):int(rys.max()) + 1,
-                          int(rxs.min()):int(rxs.max()) + 1]
-                r_aspect = arr.shape[1] / float(max(1, arr.shape[0]))
-                if r_aspect > orig_aspect * 2.2 or r_aspect < orig_aspect / 2.2:
-                    continue
-                r_res = cv2.resize(arr, (W, H), interpolation=cv2.INTER_AREA)
-                r_bin = (r_res > 100).astype(np.uint8)
-                inter = int((r_bin & orig).sum())
-                union = int((r_bin | orig).sum())
-                iou = inter / union if union else 0.0
-                score = 0.85 * iou + 0.15 * (
-                    1.0 - min(1.0, abs(r_aspect - orig_aspect) / orig_aspect)
-                )
+                cands.append((name, str(path), idx))
 
-            scores.append({
-                "family": name,
-                "score":  round(float(score), 3),
-                "iou":    round(float(iou), 3),
-            })
+        if not cands:
+            return []
 
-        # For CJK text, boost genuine CJK faces (Chinese-first) so broad
-        # Unicode fallbacks (Arial Unicode, NISC18030) don't win over a real
-        # Chinese typeface on noisy IoU.
+        sizes = sorted(set(max(8, int(round(font_size * f)))
+                           for f in (0.72, 0.80, 0.88, 0.95, 1.0, 1.05, 1.10)))
+        scores = []
+        for name, path, idx in cands:
+            sc = self._slide_glyph_score(a, chars, path, idx, sizes)
+            scores.append({"family": name, "score": round(float(sc), 3),
+                           "iou": round(float(sc), 3)})
+
+        # CJK preference: real Chinese faces get a small boost over pure
+        # Unicode fallbacks (Arial Unicode / NISC18030), which can match
+        # shape-wise but are not document faces.
         if has_cjk and scores:
-            def _cjk_adj(item):
+            for item in scores:
                 nm = item["family"].lower()
                 if any(k in nm for k in ("song", "heiti", "hiragino", "pingfang",
                                          "kaiti", "fangsong", "noto sans cjk",
                                          "noto serif cjk", "stheiti", "stson")):
-                    item["score"] = round(item["score"] + 0.08, 3)
+                    item["score"] = round(item["score"] + 0.04, 3)
                 elif any(k in nm for k in ("arial unicode", "nisc18030", "lastresort")):
-                    item["score"] = round(item["score"] - 0.05, 3)
-                return item
-            scores = [_cjk_adj(s) for s in scores]
+                    item["score"] = round(item["score"] - 0.06, 3)
 
         scores.sort(key=lambda d: -d["score"])
         return scores[:top_n]
 
-    # ── glyph-matching helpers ───────────────────────────────
-    @staticmethod
-    def _split_char_cells(orig: np.ndarray, chars: List[str]):
-        """Split the ink mask into one tight cell per non-space character.
-
-        Uses column projection; returns None if the number of ink runs does
-        not match the number of characters (e.g. touching glyphs).
-        """
-        col = orig.sum(axis=0)
-        runs = []
-        in_run = False
-        start = 0
-        for x, v in enumerate(col):
-            if v > 0 and not in_run:
-                start = x
-                in_run = True
-            elif v == 0 and in_run:
-                runs.append((start, x))
-                in_run = False
-        if in_run:
-            runs.append((start, orig.shape[1]))
-        total = float(orig.sum()) or 1.0
-        runs = [r for r in runs if orig[:, r[0]:r[1]].sum() >= total * 0.01]
-        if len(runs) != len(chars):
-            return None
-        cells = []
-        for (x0, x1), ch in zip(runs, chars):
-            sub = orig[:, x0:x1]
-            ys = np.where(sub.sum(axis=1) > 0)[0]
-            if len(ys) == 0:
-                return None
-            y0, y1 = int(ys.min()), int(ys.max()) + 1
-            cells.append((ch, sub[y0:y1, :]))
-        return cells
+    @classmethod
+    def _latin_candidates_lower(cls) -> set:
+        cache = getattr(cls, "_latin_cands_cache", None)
+        if cache is None:
+            cache = {s.lower() for s in cls.LATIN_FONT_CANDIDATES}
+            cls._latin_cands_cache = cache
+        return cache
 
     @staticmethod
-    def _render_char(font, ch: str, size: int):
-        """Render one character and return its binary ink mask (or None)."""
+    def _glyph_alpha(path, idx: int, ch: str, size: int, blur: float = 0.8):
+        """Tight float ink-alpha map of one rendered glyph, softly blurred to
+        match scan/photo anti-aliasing.  Returns None for a missing glyph."""
         try:
-            tmp = Image.new("L", (size * 2, size * 2), 0)
-            ImageDraw.Draw(tmp).text((size // 2, size // 2), ch, font=font, fill=255)
-            arr = np.array(tmp)
+            f = ImageFont.truetype(str(path), int(size), index=int(idx))
+            im = Image.new("L", (int(size) * 2 + 8, int(size) * 2 + 8), 0)
+            ImageDraw.Draw(im).text((int(size) // 2, int(size) // 2), ch,
+                                    font=f, fill=255)
+            ra = np.array(im).astype(np.float32) / 255.0
         except Exception:
             return None
-        ys, xs = np.where(arr > 60)
-        if len(xs) < 4:
+        ry, rx = np.where(ra > 0.12)
+        if len(rx) < 3:
             return None
-        arr = arr[int(ys.min()):int(ys.max()) + 1,
-                  int(xs.min()):int(xs.max()) + 1]
-        return (arr > 100).astype(np.uint8)
+        ra = ra[int(ry.min()):int(ry.max()) + 1, int(rx.min()):int(rx.max()) + 1]
+        if blur > 0:
+            ra = cv2.GaussianBlur(ra, (0, 0), blur)
+        return ra
+
+    def _slide_glyph_score(self, a: np.ndarray, chars: List[str],
+                           path: str, idx: int, sizes) -> float:
+        """Mean over characters of the best NCC position of the rendered
+        glyph in the ink-coverage map (max over the size ladder)."""
+        A = np.ascontiguousarray(a, dtype=np.float32)
+        vals = []
+        for ch in chars:
+            best = 0.0
+            for sz in sizes:
+                g = self._glyph_alpha(path, idx, ch, sz)
+                if g is None or g.shape[0] > A.shape[0] or g.shape[1] > A.shape[1]:
+                    continue
+                try:
+                    r = cv2.matchTemplate(A, g, cv2.TM_CCOEFF_NORMED)
+                except cv2.error:
+                    continue
+                v = float(r.max())
+                if v > best:
+                    best = v
+            vals.append(best)
+        return float(np.mean(vals)) if vals else 0.0

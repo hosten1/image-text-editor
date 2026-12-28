@@ -1051,8 +1051,10 @@ def replace_region():
     if x1 <= x0 or y1 <= y0:
         return _err("missing_boxes", 400)
 
-    # 1) Stroke-level mask inside the box (auto positioned) — computed from
-    #    the base we are about to inpaint so repeated edits stay consistent.
+    # 1) Mask + base for the region.  On a flat paper background (printed
+    #    forms / documents photographed or scanned) a smooth polynomial fill
+    #    reproduces the paper exactly — no generative model, no ghost glyphs,
+    #    table rules stay intact.  Otherwise fall back to IOPaint.
     try:
         base_rgb = _np.array(_PIL_Image.open(base_path).convert("RGB"))
     except Exception:
@@ -1075,25 +1077,36 @@ def replace_region():
         log.warning("replace-region sample failed: %s", e)
         sample = dict(sampler._empty_result())
 
-    # 3) Inpaint only the strokes
+    # 3) Erase the original text: flat-paper fast path first, else IOPaint
     inpainted = sess / "inpainted.png"
     model = data.get("model", "lama")
-    try:
-        inpaint_kw = dict(
-            image_path=base_path,
-            mask_path=mask_path,
-            output_path=inpainted,
-            model=model,
-            prompt=data.get("prompt") or "seamless background texture, no text",
-            negative_prompt=data.get("negative_prompt") or "text, letters, watermark",
-        )
-        for key in ("sd_steps", "sd_strength", "sd_guidance"):
-            if data.get(key) not in (None, ""):
-                inpaint_kw[key] = data[key]
-        iopaint.inpaint(**inpaint_kw)
-    except Exception as e:
-        log.error("replace-region inpaint failed: %s", e)
-        _shutil.copy2(base_path, inpainted)
+    from mask_utils import paper_fill_for_box
+    fill_rgb, fill_mask, fill_stats = paper_fill_for_box(
+        base_rgb, [x0, y0, x1, y1], mask=None,
+        protect_rules=True)
+    if fill_rgb is not None:
+        # also save the grown fill mask for inspection / debugging
+        _PIL_Image.fromarray(fill_mask).save(mask_path)
+        _PIL_Image.fromarray(fill_rgb).save(inpainted)
+        log.info("replace-region: flat paper fill used (%s)", fill_stats)
+    else:
+        log.info("replace-region: paper fill rejected (%s) → IOPaint", fill_stats)
+        try:
+            inpaint_kw = dict(
+                image_path=base_path,
+                mask_path=mask_path,
+                output_path=inpainted,
+                model=model,
+                prompt=data.get("prompt") or "seamless background texture, no text",
+                negative_prompt=data.get("negative_prompt") or "text, letters, watermark",
+            )
+            for key in ("sd_steps", "sd_strength", "sd_guidance"):
+                if data.get(key) not in (None, ""):
+                    inpaint_kw[key] = data[key]
+            iopaint.inpaint(**inpaint_kw)
+        except Exception as e:
+            log.error("replace-region inpaint failed: %s", e)
+            _shutil.copy2(base_path, inpainted)
 
     # 4) Merge sampled style + overrides
     style_in = data.get("style") or {}
