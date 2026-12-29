@@ -434,10 +434,23 @@
     });
   }
 
+  // The replacement text shown for a region is always that region's own text:
+  // the confirmed replacement if it was already applied, otherwise its OCR
+  // text.  Switching selection must never carry the previous region's
+  // replacement over to the newly selected region.
+  function _regionReplaceText(rg) {
+    if (!rg) return '';
+    if (rg.status === 'applied' && typeof rg.replacedText === 'string' && rg.replacedText !== '') {
+      return rg.replacedText;
+    }
+    return (rg.ocr || '').trim();
+  }
+
   // ── Selection + analysis ─────────────────────────────────
   async function selectRegion(id) {
     const rg = WS.regions.find(r => r.id === id);
     if (!rg) return;
+    const prevId = WS.selectedId;
     // Keep whichever view the user is in: in the "original" view the live
     // preview is overlaid on the original text so the replacement can be
     // aligned against it; in the "result" view it sits over the result.
@@ -456,6 +469,19 @@
     // box origin (auto-fit positions inside the box anyway).
     WS.props.x = (rg.applied && rg.applied.x !== undefined) ? +rg.applied.x : rg.box[0];
     WS.props.y = (rg.applied && rg.applied.y !== undefined) ? +rg.applied.y : rg.box[1];
+
+    // Each region owns its replacement text and its auto-fit switch: switching
+    // to another region starts from that region's own values, never from the
+    // region that was just replaced.
+    if (prevId !== id) {
+      const txt = $('propText');
+      if (txt) {
+        delete txt.dataset.touched;
+        txt.value = _regionReplaceText(rg);
+      }
+      const chkFit = $('chkAutoFit');
+      if (chkFit) chkFit.checked = !(rg.status === 'applied' && rg.appliedAutoFit === false);
+    }
 
     showPropEditor(rg);
     renderPreview();
@@ -581,8 +607,9 @@
       if (orig) orig.textContent = (rg.ocr || '').trim() || '—';
       const txt = $('propText');
       if (txt && !txt.dataset.touched) {
-        // Default to the OCR text so the user can edit it directly.
-        txt.value = (rg.ocr || '').trim();
+        // Default to this region's own replacement text (confirmed text when
+        // already applied, otherwise its OCR text) so the user can edit it.
+        txt.value = _regionReplaceText(rg);
       }
     }
     syncPropsToUI();
@@ -1276,6 +1303,8 @@
 
       rg.status  = 'applied';
       rg.applied = d.applied || null;
+      rg.replacedText = text;       // remember what was confirmed for this region
+      rg.appliedAutoFit = autoFit;
       rg.box     = rg.box.slice();
 
       WS.viewMode = 'result';
@@ -1357,6 +1386,8 @@
         applied: Object.assign(stylePayload(p), d.rendered || {},
                                { x: Math.round(p.x || WS.pendingBox[0]),
                                  y: Math.round(p.y || WS.pendingBox[1]) }),
+        replacedText: text,
+        appliedAutoFit: autoFit,
         isNew: true,
       };
       WS.regions.push(region);
@@ -1591,7 +1622,7 @@
         S.urls.withText = null;
         S.urls.inpainted = null;
         S.inpaintDone = false;
-        WS.regions.forEach(rg => { rg.status = 'idle'; rg.applied = null; });
+        WS.regions.forEach(rg => { rg.status = 'idle'; rg.applied = null; delete rg.replacedText; delete rg.appliedAutoFit; });
         WS.viewMode = 'result';
         WS.compare = false;
         WS.previewDirty = false;

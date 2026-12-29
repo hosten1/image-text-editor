@@ -76,6 +76,18 @@ const sandbox = {
   },
   handleFileSelect: () => {}, clearMask: () => {}, setTool: () => {},
   getCanvasPos: () => [0, 0], _esc: s => s,
+  fetch: async (url) => {
+    if (String(url).includes('/api/replace-region')) {
+      return {
+        ok: true,
+        json: async () => ({
+          image_url: '/api/session/x/result.png',
+          applied: { font_size: 12, color: '#000000', x: 10, y: 10 },
+        }),
+      };
+    }
+    throw new Error('no fetch in test: ' + url);
+  },
   console,
   Math, Date, JSON, Object, Array, Set, Map, String, Number, Boolean, Error, Promise, parseInt, parseFloat, isNaN,
 };
@@ -214,6 +226,51 @@ function assert(cond, msg) {
   W.WS.selectedId = null;
   W.renderPreview();
   assert(W.cvText.classList.contains('hidden'), 'preview hidden when nothing selected');
+
+  // 3b) Per-region replacement text: after applying one region, selecting
+  //     another must use that other region's own text (never the previous
+  //     region's replacement).
+  W.WS.regions = [
+    { id: 'a', box: [10, 10, 100, 40], ocr: 'alpha', status: 'idle', sample: { best_family: 'Songti', font_size: 24 }, hasSample: true },
+    { id: 'b', box: [120, 10, 220, 40], ocr: 'beta', status: 'idle', sample: { best_family: 'Songti', font_size: 24 }, hasSample: true },
+  ];
+  W.WS.selectedId = null;
+  W.WS.viewMode = 'result';
+  W.S.urls.current = '/api/session/x/result.png';
+  W.selectRegion('a');
+  assert(els.propText.value === 'alpha', 'selecting region shows its OCR text');
+  els.propText.value = 'ALPHA-NEW';
+  W.onPropInput('text', 'ALPHA-NEW');
+  assert(els.propText.dataset.touched === '1', 'typing marks the field as touched');
+  // Manual size edit turns auto-fit off for region a
+  W.onPropInput('font_size', 30);
+  assert(els.chkAutoFit.checked === false, 'region a auto-fit off after manual size');
+  await W.applyReplace();
+  assert(W.WS.regions[0].status === 'applied', 'applyReplace marks region a applied');
+  assert(W.WS.regions[0].replacedText === 'ALPHA-NEW', 'applied text stored on region a');
+
+  // Select region b: must show b's OCR text, not a's replacement, and reset
+  // the per-region auto-fit switch.
+  W.selectRegion('b');
+  assert(els.propText.value === 'beta', 'selecting other region does not reuse previous replacement text');
+  assert(!els.propText.dataset.touched, 'touched flag cleared when selection changes');
+  assert(els.chkAutoFit.checked === true, 'auto-fit reset to on for another region');
+
+  // Going back to the applied region restores its confirmed replacement text
+  W.selectRegion('a');
+  assert(els.propText.value === 'ALPHA-NEW', 're-selecting applied region shows its confirmed text');
+  assert(els.chkAutoFit.checked === false, 'applied region restores its own auto-fit state');
+
+  // Re-selecting the same region keeps un-applied edits in the field
+  els.propText.value = 'ALPHA-EDIT';
+  W.onPropInput('text', 'ALPHA-EDIT');
+  W.selectRegion('a');
+  assert(els.propText.value === 'ALPHA-EDIT', 're-selecting same region keeps in-progress edit');
+
+  // Restore clean state for the remaining checks
+  W.WS.regions = [];
+  W.WS.selectedId = null;
+  els.chkAutoFit.checked = true;
 
   // 4) No replacement yet: original should refuse
   W.WS.regions = [];

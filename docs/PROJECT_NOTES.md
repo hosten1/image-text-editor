@@ -561,3 +561,21 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 ### 16.4 说明 / 后续
 - 第八轮 4 个待确认项未逐条回复，按效果图默认落地：品牌保留「图片文字编辑器」、rail 仅 4 工具（无快捷键/反馈入口）、粗细用滑块（300–900，步进 100）、下载为黑底主按钮 + 保存幽灵按钮。
 - 细节可继续打磨：英文下右面板部分长文案（`Original text …`、`LaMa (recommen…`）会截断；子面板沿用旧结构只做了标题/控件换肤。
+
+---
+
+## 17. 修复：切换选区时不再沿用上一个区域的替换文本（2026-12-29）
+
+### 17.1 现象与根因
+- 现象：替换并确认一个区域后，点选列表里其他区域，右侧「替换文字」输入框和画布预览仍带着上一个区域的替换文本（如 `110/50mmHg`），直接点「应用替换」就会把上个文本套到新区域；另外手动调过字号/位置后 `自动适配` 被关掉，切到其他区域仍是关闭状态。
+- 根因：`#propText.dataset.touched` 是全局标记，只在新建文本框时清除，`showPropEditor()` 在 touched 存在时不再写入 OCR 文本；`chkAutoFit` 也未按区域恢复。
+
+### 17.2 修复（仅 `app/static/js/workspace.js` + 前端测试）
+- 新增 `_regionReplaceText(rg)`：已应用且记录了 `replacedText` 的区域返回确认时的替换文本，否则返回该区域自己的 OCR 文本；`showPropEditor()` 改用它。
+- `selectRegion(id)`：记录 `prevId`，选区变化时清除 `dataset.touched` 并按 `_regionReplaceText(rg)` 写入 `#propText`；同时按 `rg.appliedAutoFit` 恢复 `#chkAutoFit`（未应用区域默认开启）。重复点选同一区域不重置输入框，保留未应用的编辑。
+- `applyReplace()` 成功后记录 `rg.replacedText = text`、`rg.appliedAutoFit = autoFit`；`_applyNewTextBox()` 生成的新区域同样记录；`undoStep()` 无快照回退时清除这两个字段。
+- `tests/js/test_workspace_view_preview.js` 新增 3b 组 10 项断言（stub `fetch` 走真实 `applyReplace`）：应用后切到其他区域显示自身 OCR、不残留上个替换文本、touched 清空、自动适配复位；切回已应用区域恢复其确认文本与自动适配状态；重复点选保留在编辑中的文本。
+
+### 17.3 验证
+- `node tests/js/test_workspace_view_preview.js`：`ALL VIEW-TOGGLE CHECKS PASSED`；`pytest -q`：89 passed。
+- Edge 无头 + CDP 端到端：上传 → 选 `130/90mmHg` 输入 `110/50mmHg` 应用成功（`replacedText` 已记录）→ 切到 `医院健康体检表`：`propText` 为该区域自身 OCR、`leaked=false`、自动适配为开、预览显示在自身识别框 → 切回 `130/90mmHg` 恢复 `110/50mmHg`；`events []` 无 JS 报错（截图 `/tmp/ui-shots/app_after_switch.png`）。
