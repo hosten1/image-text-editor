@@ -680,3 +680,138 @@ def test_edge_soften_capped_for_cell_render():
     a = np.array(Image.open(out).convert("L")).astype(float)
     ink = a < 235 - 25
     assert ink.sum() > 300
+
+
+# ── Font-name NFC normalisation, face weight, calibrated matching ────
+def test_font_map_keys_are_nfc():
+    import unicodedata
+    fm = TextOverlay()._get_font_map()
+    assert fm
+    assert all(k == unicodedata.normalize("NFC", k) for k in fm)
+
+
+def test_nfc_font_name_resolves_to_real_face():
+    """Names round-tripped through JSON/browser arrive in NFC while macOS
+    reports some CJK families in NFD; lookup must not fall back to a random
+    Latin face (used to return Arial Narrow Italic for Mincho names)."""
+    import unicodedata
+    t = TextOverlay()
+    fm = t._get_font_map()
+    mincho = next((k for k in fm
+                   if "明朝" in unicodedata.normalize("NFC", k)), None)
+    if mincho is None:
+        pytest.skip("no Hiragino Mincho installed")
+    nfc_name = unicodedata.normalize("NFC", mincho)
+    f = t._find_font(nfc_name, False, False, 30, text="58kg")
+    fam, sty = f.getname()
+    assert "Mincho" in (fam or "") or "明朝" in (fam or ""), (fam, sty)
+    assert "Arial" not in (fam or ""), (fam, sty)
+
+
+def test_face_weight_selects_light_regular_and_bold_cuts():
+    t = TextOverlay()
+    if "Songti" not in t._get_font_map():
+        pytest.skip("Songti not installed")
+    light = t._load_font("Songti", 30, False, False, "血压", weight=300)
+    reg = t._load_font("Songti", 30, False, False, "血压", weight=400)
+    bold = t._load_font("Songti", 30, False, False, "血压", weight=700)
+    assert "light" in (light.getname()[1] or "").lower(), light.getname()
+    assert "bold" not in (reg.getname()[1] or "").lower(), reg.getname()
+    assert any(k in (bold.getname()[1] or "").lower()
+               for k in ("bold", "black")), bold.getname()
+
+
+def test_dense_cjk_line_is_not_strikethrough():
+    """Rows covered across many characters with inter-character gaps are
+    glyph strokes, not a continuous rule (a bold Heiti title was flagged)."""
+    mask = np.zeros((70, 650), dtype=np.uint8)
+    for i in range(13):
+        x = 4 + i * 49
+        mask[10:62, x:x + 4] = 255
+        mask[10:62, x + 38:x + 42] = 255
+        mask[24:29, x:x + 42] = 255      # aligned horizontal strokes
+    res = FontSampler._detect_decorations(mask, n_chars=13)
+    assert res["strikethrough"] is False
+    assert res["underline"] is False
+
+
+def test_single_glyph_horizontal_stroke_is_not_strikethrough():
+    mask = np.zeros((36, 40), dtype=np.uint8)
+    mask[8:28, 6:10] = 255
+    mask[16:19, 4:36] = 255
+    mask[8:28, 32:36] = 255
+    res = FontSampler._detect_decorations(mask, n_chars=1)
+    assert res["strikethrough"] is False
+
+
+def test_detect_decorations_strikethrough_rule():
+    mask = np.zeros((40, 120), dtype=np.uint8)
+    for i in range(3):
+        x = 8 + i * 36
+        mask[8:30, x:x + 4] = 255
+        mask[8:30, x + 20:x + 24] = 255
+    mask[18:20, 6:114] = 255
+    res = FontSampler._detect_decorations(mask, n_chars=3)
+    assert res["strikethrough"] is True
+
+
+def _soft_line_alpha(text, fs, weight=300, cell=0.0):
+    """Render `text` in Songti Light on a paper-like background and return
+    (rgb_uint8, blurred_alpha, mask) roughly like a scanned form."""
+    t = TextOverlay()
+    f = t._load_font("Songti", fs, False, False, text, weight=weight)
+    im = Image.new("RGB", (460, 120), (205, 210, 232))
+    ImageDraw.Draw(im).text((16, 24), text, font=f, fill=(52, 58, 84))
+    arr = np.array(im)
+    lum = arr.astype(np.float32).mean(axis=2)
+    alpha = np.clip((215.0 - lum) / (215.0 - 55.0), 0.0, 1.0).astype(np.float32)
+    alpha = cv2.GaussianBlur(alpha, (0, 0), 0.9)
+    mask = ((alpha > 0.3) * 255).astype(np.uint8)
+    return arr, alpha, mask
+
+
+def test_matching_prefers_songti_for_songti_cjk_and_halfwidth_digits():
+    s = FontSampler()
+    for text, fs, cell in (("身高", 34, 0.0), ("130/90mmHg", 35, 18.0),
+                           ("58kg", 35, 17.0)):
+        arr, alpha, mask = _soft_line_alpha(text, fs)
+        res = s._match_fonts(
+            arr, mask, fs, (52, 58, 84), (205, 210, 232), top_n=5,
+            ocr_text=text, ink_alpha=alpha, cell_width=cell, weight=300)
+        assert res, text
+        assert "songti" in res[0]["family"].lower(), (text, res[:3])
+
+
+def test_calibrate_font_size_recovers_rendered_em_size():
+    t = TextOverlay()
+    s = FontSampler()
+    for text, fs, cell in (("血压", 34, 0.0), ("130/90mmHg", 35, 18.0),
+                           ("58kg", 35, 17.0)):
+        w, h, core = t._measure_ink(text, "Songti", fs, False, False,
+                                    weight=300)
+        cal = s._calibrate_font_size(
+            text, "Songti", False, False, int(round(w)), int(round(h)),
+            core, cell, int(round(fs * 1.3)), weight=300)
+        assert abs(cal - fs) <= 2, (text, cal, fs)
+
+
+def test_match_face_weight_prefers_light_for_thin_print():
+    s = FontSampler()
+    _, alpha, _ = _soft_line_alpha("血压", 34, weight=300)
+    face = s._match_face_weight("血压", "Songti", 34, False, alpha)
+    assert face is not None
+    hint, err, bold_err = face
+    assert hint in (300, 400), face
+    assert bold_err >= err - 1e-6, face
+
+
+def test_refine_letter_spacing_detects_tracked_label():
+    s = FontSampler()
+    # Songti Light 34px "血压" renders ~66 px wide; the form label is 82 px
+    ls = s._refine_letter_spacing("血压", "Songti", 34, False, False,
+                                  300, 82.0, 0.0)
+    assert ls is not None and 10.0 <= ls <= 20.0, ls
+    # untracked 3-char name: no extra spacing
+    ls2 = s._refine_letter_spacing("罗永艳", "Songti", 32, False, False,
+                                   300, 88.0, 0.0)
+    assert ls2 == 0.0 or ls2 is None, ls2

@@ -314,7 +314,8 @@ class FontSampler:
         is_serif = self._estimate_serif(tpm_u8)
 
         # ── Extended font state: decoration / rotation / spacing ──
-        decorations = self._detect_decorations(tpm_u8)
+        decorations = self._detect_decorations(
+            tpm_u8, len([c for c in local_text if not c.isspace()]))
         rotation = self._estimate_rotation(tpm_u8, local_text)
         letter_spacing = self._estimate_tracking(tpm_u8, font_size)
         line_height = self._estimate_line_height(tpm_u8)
@@ -329,12 +330,18 @@ class FontSampler:
             shadow_info = {"enabled": False, "offset_x": 0, "offset_y": 0,
                            "blur": 2, "color": "#000000"}
 
+        # Ink coverage restricted to the cleaned text mask: table ruling
+        # lines / stamp frames removed by _clean_text_mask must not leak
+        # into glyph matching or the ink-density comparison (a stray rule
+        # inflated the observed coverage and made thin body text look Bold).
+        clean_alpha = alpha * text_pixel_mask.astype(np.float32)
+
         # ── Font family matching (glyph-shape comparison) ────
         font_matches = self._match_fonts(
             crop_img, crop_mask, font_size, text_color, bg_color,
             top_n=n_font_matches, ocr_text=local_text,
-            text_pixel_mask=text_pixel_mask, ink_alpha=alpha,
-            cell_width=cell_width,
+            text_pixel_mask=text_pixel_mask, ink_alpha=clean_alpha,
+            cell_width=cell_width, weight=weight,
         )
 
         # Pick top family from local matching as initial guess
@@ -399,6 +406,41 @@ class FontSampler:
                     font_size = int(est_size)
                 else:
                     log.info("Groq size %s rejected (heuristic=%d)", est_size, heuristic)
+
+        # ── Refine face weight + em size against rendered metrics ──
+        # Runs after font matching / Groq so it uses the final family:
+        #   1) choose Light / Regular / Bold cut of that family whose ink
+        #      coverage matches the scan (thin printed forms → Light),
+        #   2) calibrate the em size so rendered ink height / core height /
+        #      width match the measured original (the width-only estimate
+        #      overshot 2-character CJK labels by ~25 %).
+        if local_text:
+            try:
+                face = self._match_face_weight(
+                    local_text, best_family, font_size, italic, clean_alpha)
+                if face:
+                    hint, err, bold_err = face
+                    if hint == 700:
+                        weight, bold = 700, True
+                    elif weight >= 600:
+                        # Density said bold, but if the Bold cut is clearly
+                        # heavier than the observed ink, the line is only
+                        # Regular/Light set tight (e.g. 2-char labels).
+                        if bold_err > err * 1.5:
+                            weight, bold = hint, False
+                    else:
+                        weight, bold = hint, False
+                font_size = self._calibrate_font_size(
+                    local_text, best_family, bold, italic,
+                    actual_text_w, actual_text_h, actual_core_h,
+                    cell_width, font_size, weight=weight)
+                ls_ref = self._refine_letter_spacing(
+                    local_text, best_family, font_size, bold, italic,
+                    weight, actual_text_w, cell_width)
+                if ls_ref is not None:
+                    letter_spacing = ls_ref
+            except Exception as e:
+                log.debug("style refinement failed: %s", e)
 
         # ── Convert ACTUAL text bbox from crop-local → image-global ──
         # cx0, cy0 are the top-left of the crop in image coords
@@ -687,6 +729,185 @@ class FontSampler:
                 # smaller one (a lone character rarely fills its whole cell).
                 est = min(width_est / 0.95, height_est)
         return int(max(8, min(400, round(est))))
+
+    def _calibrate_font_size(
+        self, text: str, family: str, bold: bool, italic: bool,
+        ink_w: int, ink_h: int, core_h: float, cell_width: float,
+        initial: int, weight: Optional[int] = None,
+    ) -> int:
+        """Refine the em size against RENDERED ink metrics.
+
+        The width formula in `_estimate_font_size` assumes average advance
+        widths and ignores side bearings / tracking, so 2-character CJK
+        labels came out ~25 % too large (血压: estimated 43 px → rendered
+        ink 39 px tall vs 31 px in the original) and replacements looked
+        bigger and bolder than their neighbours.  Here the candidate family
+        is actually rendered at sizes around the initial guess and the size
+        whose ink bbox / core height / width best matches the measured
+        original wins.  Weighting:
+          * short CJK lines: total ink height dominates, width and core
+            height are secondary (width is inflated by label tracking);
+          * long CJK lines: width + core height (their ink height is
+            stretched / condensed differently by print drivers);
+          * Latin / digit lines: core (digit/cap) height dominates, ink
+            height secondary; width is ignored for fixed-advance (cell)
+            lines because the renderer lays them on the measured grid.
+        """
+        try:
+            if not text or not family:
+                return int(initial)
+            n_chars = len([c for c in text if not c.isspace()])
+            if n_chars == 0:
+                return int(initial)
+            has_cjk = self._contains_cjk(text)
+            if has_cjk and n_chars >= 5:
+                ww, wh, wc = 0.35, 0.10, 0.50
+            elif has_cjk:
+                ww, wh, wc = 0.20, 1.00, 0.25
+            elif cell_width and cell_width > 4:
+                ww, wh, wc = 0.00, 0.60, 1.00
+            else:
+                ww, wh, wc = 0.15, 0.60, 1.00
+            base = max(8, int(initial))
+            lo = max(6, int(round(base * 0.55)))
+            hi = max(lo + 2, int(round(base * 1.35)))
+            tgt_w = max(1.0, float(ink_w))
+            tgt_h = max(1.0, float(ink_h))
+            tgt_c = max(1.0, float(core_h)) if core_h else 0.0
+            best_sz, best_err = base, float("inf")
+            for sz in range(lo, hi + 1):
+                try:
+                    rw, rh, rc = self.text_tool._measure_ink(
+                        text, family, sz, bold, italic, 0.0, 1.2,
+                        weight=weight)
+                except Exception:
+                    continue
+                if rw <= 0 or rh <= 0:
+                    continue
+                err = wh * ((rh - tgt_h) / tgt_h) ** 2
+                if ww > 0:
+                    err += ww * ((rw - tgt_w) / tgt_w) ** 2
+                if wc > 0 and tgt_c > 0:
+                    err += wc * ((rc - tgt_c) / tgt_c) ** 2
+                if err < best_err - 1e-9:
+                    best_err, best_sz = err, sz
+            return int(best_sz)
+        except Exception as e:
+            log.debug("font size calibration failed: %s", e)
+            return int(initial)
+
+    def _refine_letter_spacing(
+        self, text: str, family: str, size: int, bold: bool, italic: bool,
+        weight: Optional[int], actual_w: float, cell_width: float,
+    ) -> Optional[float]:
+        """Letter spacing for CJK labels from rendered-vs-original width.
+
+        Form labels are often set with wide tracking (血 压, 体 重 …): the
+        characters are spaced ~0.4 em apart, which the column-gap heuristic
+        cannot measure reliably (blur merges the columns of some glyph
+        pairs).  Once family / size / weight are known, the rendered ink
+        width of the same string is known too, so the extra advance per gap
+        is simply (observed width - rendered width) / (n_chars - 1).
+        Returns None when the estimate does not apply (Latin / cell lines).
+        """
+        try:
+            chars = [c for c in (text or "") if not c.isspace()]
+            if len(chars) < 2 or (cell_width and cell_width > 4):
+                return None
+            if not all(self._is_cjk_char(c) for c in chars):
+                return None
+            rw, rh, rc = self.text_tool._measure_ink(
+                text, family, int(size), bold, italic, 0.0, 1.2, weight=weight)
+            if rw <= 0:
+                return None
+            extra = (float(actual_w) - float(rw)) / float(len(chars) - 1)
+            em = max(1.0, float(size))
+            if extra > 0.12 * em and extra < 1.2 * em:
+                return round(float(extra), 2)
+            return 0.0
+        except Exception as e:
+            log.debug("letter spacing refinement failed: %s", e)
+            return None
+
+    def _match_face_weight(
+        self, text: str, family: str, size: int, italic: bool,
+        ink_alpha: Optional[np.ndarray],
+    ) -> Optional[int]:
+        """Pick the face weight (Light / Regular) of the matched family whose
+        rendered ink coverage best matches the observed ink coverage of the
+        scan/photo.
+
+        Printed forms are often set in a Light cut (e.g. Songti SC Light);
+        rendering the replacement with the Regular cut makes the strokes
+        visibly heavier than the untouched neighbours even when the family
+        and size are right.  Total ink alpha per bbox area is conserved by
+        blur, so comparing it between the observed coverage map and a
+        crisp render is robust on photographed text.  Light / Regular / Bold
+        cuts of the family are all rendered; the caller decides whether a
+        Bold result is accepted or the density-derived weight is kept.
+        Returns (best_hint, best_err, bold_err) or None if unknown.
+        """
+        try:
+            if not text or not family or ink_alpha is None:
+                return None
+            a = np.asarray(ink_alpha, dtype=np.float32)
+            if float(a.sum()) <= 0:
+                return None
+            ys, xs = np.where(a > 0.25)
+            if len(xs) < 20:
+                return None
+            sub = a[int(ys.min()):int(ys.max()) + 1, int(xs.min()):int(xs.max()) + 1]
+            obs = float(sub.sum()) / float(max(1, sub.size))
+            if obs <= 0:
+                return None
+            size = max(8, int(size))
+            best = None
+            bold_err = None
+            seen = set()
+            for hint in (300, 400, 700):
+                try:
+                    f = self.text_tool._find_font(
+                        family, hint >= 600, italic, size, text, weight=hint)
+                except Exception:
+                    continue
+                key = (str(getattr(f, "path", "")), int(getattr(f, "index", 0) or 0))
+                if key in seen:
+                    # Same face as an earlier hint (family has no separate
+                    # cut for this weight) — don't count it twice.
+                    if hint == 700 and bold_err is None:
+                        bold_err = best[0] if best else None
+                    continue
+                seen.add(key)
+                try:
+                    im = Image.new(
+                        "L",
+                        (max(32, size * max(2, len(text)) + 16), max(32, size * 3)),
+                        0)
+                    ImageDraw.Draw(im).text((8, size), text, font=f, fill=255)
+                    ra = np.array(im).astype(np.float32) / 255.0
+                except Exception:
+                    continue
+                ry, rx = np.where(ra > 0.25)
+                if len(rx) < 10:
+                    continue
+                rsub = ra[int(ry.min()):int(ry.max()) + 1,
+                          int(rx.min()):int(rx.max()) + 1]
+                rd = float(rsub.sum()) / float(max(1, rsub.size))
+                if rd <= 0:
+                    continue
+                err = abs(math.log(rd / obs))
+                if hint == 700:
+                    bold_err = err
+                if best is None or err < best[0]:
+                    best = (err, hint)
+            if not best:
+                return None
+            if bold_err is None:
+                bold_err = best[0]
+            return int(best[1]), float(best[0]), float(bold_err)
+        except Exception as e:
+            log.debug("face weight matching failed: %s", e)
+            return None
 
     @staticmethod
     def _clean_text_mask(mask: np.ndarray) -> np.ndarray:
@@ -1057,42 +1278,78 @@ class FontSampler:
         return deg
 
     @staticmethod
-    def _detect_decorations(mask: np.ndarray) -> dict:
-        """Detect underline / strikethrough via full-width horizontal runs."""
+    def _detect_decorations(mask: np.ndarray, n_chars: Optional[int] = None) -> dict:
+        """Detect underline / strikethrough via thin full-width rules.
+
+        A decoration is a *continuous* horizontal rule, not merely a row
+        with a high ink fraction: dense bold CJK lines (e.g. a 13-character
+        Heiti title) cover 50–60 % of every middle row and used to be
+        flagged as strikethrough, drawing a phantom line through the
+        replacement.  Require BOTH
+          * a thin band (<= max(4, 12 % of ink height) rows) of rows with
+            row coverage >= 0.55, and
+          * inside that band, a single unbroken run spanning >= 65 % of the
+            ink width with row coverage >= 0.82,
+        which a real rule satisfies (coverage ~1.0, run ~1.0) and glyph rows
+        never do (strokes are separated by gaps and span many rows).
+        Single-character boxes are exempt from strikethrough: a lone glyph's
+        long horizontal stroke (女, 无, 一 …) is itself a full-width run and
+        was flagged as a strike line.
+        """
         m = mask > 32
         res = {"underline": False, "strikethrough": False}
         if m.sum() < 50 or m.shape[0] < 12:
             return res
-        # A rule-like horizontal stroke must sit at the very bottom (or
-        # mid) of the ink box and span nearly the whole width.  Normalise
-        # the row coverage by the ink WIDTH, not the crop width: the crop
-        # carries padding + the mask bbox, so a short glyph line in a wide
-        # box never reaches the coverage threshold (a red-stamp frame
-        # around text did, and produced a phantom underline).
         ys, xs = np.where(m)
-        iw = int(xs.max() - xs.min() + 1)
+        ix0, ix1 = int(xs.min()), int(xs.max())
+        iw = ix1 - ix0 + 1
         if iw < 12:
             return res
         h = m.shape[0]
-        row_cov = m.sum(axis=1).astype(np.float64) / float(iw)
+        band = m[:, ix0:ix1 + 1]
+        row_cov = band.sum(axis=1).astype(np.float64) / float(iw)
 
-        def _has_run(lo: int, hi: int) -> bool:
-            lo = max(0, lo); hi = min(h, hi)
-            if hi <= lo:
-                return False
-            rows = row_cov[lo:hi]
-            best = 0.0
-            run = 0.0
-            for v in rows:
-                if v >= 0.55:
-                    run += v
-                    best = max(best, run)
+        def _max_run(row: np.ndarray) -> int:
+            best = cur = 0
+            for v in row:
+                if v:
+                    cur += 1
+                    if cur > best:
+                        best = cur
                 else:
-                    run = 0.0
-            return best >= 1.6
+                    cur = 0
+            return best
 
-        res["underline"] = bool(_has_run(int(h * 0.84), h))
-        res["strikethrough"] = bool(_has_run(int(h * 0.38), int(h * 0.66)))
+        # Thin bands of rows that carry ink on most of the line width.
+        rows = row_cov >= 0.55
+        bands = []
+        s = None
+        for y in range(h):
+            if rows[y] and s is None:
+                s = y
+            elif not rows[y] and s is not None:
+                bands.append((s, y))
+                s = None
+        if s is not None:
+            bands.append((s, h))
+        max_thick = max(4, int(round(h * 0.12)))
+
+        def _has_rule(lo: int, hi: int) -> bool:
+            for (b0, b1) in bands:
+                if b1 <= lo or b0 >= hi:
+                    continue
+                if (b1 - b0) > max_thick:
+                    continue
+                for y in range(max(b0, lo), min(b1, hi)):
+                    if row_cov[y] < 0.82:
+                        continue
+                    if _max_run(band[y]) >= 0.65 * iw:
+                        return True
+            return False
+
+        res["underline"] = bool(_has_rule(int(h * 0.84), h))
+        if n_chars is None or n_chars >= 2:
+            res["strikethrough"] = bool(_has_rule(int(h * 0.34), int(h * 0.68)))
         return res
 
     @staticmethod
@@ -1494,6 +1751,7 @@ class FontSampler:
         text_pixel_mask: Optional[np.ndarray] = None,
         ink_alpha: Optional[np.ndarray] = None,
         cell_width: float = 0.0,
+        weight: Optional[int] = None,
     ) -> list:
         """
         Identify the font by rendering the OCR'd text in candidate fonts and
@@ -1592,31 +1850,58 @@ class FontSampler:
             scores.append({"family": name, "score": round(float(sc), 3),
                            "iou": round(float(sc), 3)})
 
-        # CJK preference: real Chinese faces get a small boost over pure
-        # Unicode fallbacks (Arial Unicode / NISC18030), which can match
-        # shape-wise but are not document faces.
+        # CJK preference: the glyph-shape scores of Chinese faces (Song /
+        # Hei) are close to each other on blurred prints, so rank them by
+        # how Chinese forms are actually typeset: Song/Ming body faces get
+        # the strongest prior; Chinese Hei faces are typical for titles
+        # (bold) and get a small boost there, but a *regular-weight* CJK
+        # line is overwhelmingly Song body text, so Hei/Gothic faces are
+        # slightly penalised; Japanese / Korean lookalike faces (Hiragino
+        # Kaku/Mincho, Apple Gothic, Myungjo …) get none; pure Unicode
+        # fallbacks are penalised.  Measured on a photographed form: the
+        # bold Heiti title stays STHeiti Medium and all 21 body regions
+        # resolve to Songti instead of flipping between Heiti / Gothic /
+        # Songti on near-ties (e.g. 身高 0.544 Songti vs 0.634 Heiti raw).
+        is_bold = bool(weight is not None and int(weight) >= 600)
         if has_cjk and scores:
             for item in scores:
                 nm = item["family"].lower()
-                if any(k in nm for k in ("song", "heiti", "hiragino", "pingfang",
-                                         "kaiti", "fangsong", "noto sans cjk",
-                                         "noto serif cjk", "stheiti", "stson")):
-                    item["score"] = round(item["score"] + 0.04, 3)
-                elif any(k in nm for k in ("arial unicode", "nisc18030", "lastresort")):
+                if any(k in nm for k in ("song", "stson", "simsun", "fangsong",
+                                         "宋")):
+                    item["score"] = round(item["score"] + 0.06, 3)
+                elif any(k in nm for k in ("heiti", "hiragino sans", "pingfang",
+                                           "kaiti", "noto sans cjk",
+                                           "noto serif cjk")):
+                    item["score"] = round(
+                        item["score"] + (0.02 if is_bold else -0.05), 3)
+                elif any(k in nm for k in ("gothic", "kaku", "aquakana",
+                                           "丸ゴ", "角ゴ")):
+                    item["score"] = round(
+                        item["score"] + (-0.02 if is_bold else -0.06), 3)
+                elif any(k in nm for k in ("mincho", "明朝", "myungjo")):
+                    # Japanese Mincho / Korean Myungjo are shape lookalikes
+                    # of Songti on Chinese text; rank just below it.
+                    item["score"] = round(item["score"] - 0.015, 3)
+                elif any(k in nm for k in ("arial unicode", "nisc18030",
+                                           "lastresort")):
                     item["score"] = round(item["score"] - 0.06, 3)
 
-        # Halfwidth CJK-ASCII lines: prefer Song / Fangsong (the Chinese
-        # form-print look) slightly over Mincho / Myungjo, which stay ahead
-        # of sans / Hei faces.
+        # Halfwidth CJK-ASCII lines (SimSun / Songti / Mincho digits): the
+        # original is a Chinese face's ASCII glyphs.  Song faces get the
+        # strongest prior, Japanese Mincho / Korean Myungjo are acceptable
+        # lookalikes but rank below, sans faces and Unicode fallbacks last.
         if halfwidth_cjk and scores:
             for item in scores:
                 nm = item["family"].lower()
                 if any(k in nm for k in ("song", "stson", "simsun", "fangsong",
                                          "宋")):
-                    item["score"] = round(item["score"] + 0.025, 3)
+                    item["score"] = round(item["score"] + 0.03, 3)
                 elif any(k in nm for k in ("mincho", "明朝", "myungjo",
                                            "serif")):
-                    item["score"] = round(item["score"] + 0.015, 3)
+                    item["score"] = round(item["score"] + 0.01, 3)
+                elif any(k in nm for k in ("gothic", "heiti", "kaku", "aquakana",
+                                           "丸ゴ", "角ゴ")):
+                    item["score"] = round(item["score"] - 0.02, 3)
                 elif any(k in nm for k in ("arial unicode", "nisc18030",
                                            "lastresort")):
                     item["score"] = round(item["score"] - 0.06, 3)
@@ -1653,23 +1938,37 @@ class FontSampler:
         return ra
 
     def _slide_glyph_score(self, a: np.ndarray, chars: List[str],
-                           path: str, idx: int, sizes) -> float:
-        """Mean over characters of the best NCC position of the rendered
-        glyph in the ink-coverage map (max over the size ladder)."""
+                           path: str, idx: int, sizes,
+                           blur: float = 1.6) -> float:
+        """Best mean NCC over a single SHARED size ladder position.
+
+        Each candidate is rendered at one font size for the whole line
+        (the size that maximises the mean per-character NCC) instead of
+        letting every character cherry-pick its own size.  Allowing a
+        per-character size made bold sans faces (Heiti / Gothic) win over
+        the real thin serif print on 2-character labels: a thicker stroke
+        could be matched at a smaller size with a higher correlation than
+        the true, finer Songti glyph.  Rendering with a generous Gaussian
+        blur (1.6 px, approximating the scan/photo point-spread) and one
+        shared size lifts the real Song/Ming face to #1 on 18/22 regions
+        of a photographed Chinese form (was 14/22) and, together with the
+        priors below, fixes every body region.
+        """
         A = np.ascontiguousarray(a, dtype=np.float32)
-        vals = []
-        for ch in chars:
-            best = 0.0
-            for sz in sizes:
-                g = self._glyph_alpha(path, idx, ch, sz)
+        best = 0.0
+        for sz in sizes:
+            vals = []
+            for ch in chars:
+                g = self._glyph_alpha(path, idx, ch, sz, blur=blur)
                 if g is None or g.shape[0] > A.shape[0] or g.shape[1] > A.shape[1]:
+                    vals.append(0.0)
                     continue
                 try:
                     r = cv2.matchTemplate(A, g, cv2.TM_CCOEFF_NORMED)
+                    vals.append(float(r.max()))
                 except cv2.error:
-                    continue
-                v = float(r.max())
-                if v > best:
-                    best = v
-            vals.append(best)
-        return float(np.mean(vals)) if vals else 0.0
+                    vals.append(0.0)
+            sc = float(np.mean(vals)) if vals else 0.0
+            if sc > best:
+                best = sc
+        return float(best)

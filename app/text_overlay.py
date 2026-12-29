@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import subprocess
+import unicodedata
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -20,6 +21,20 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 log = logging.getLogger(__name__)
+
+
+def _nfc(text: str) -> str:
+    """Normalise a font family name to Unicode NFC.
+
+    macOS fontconfig/file names often come back in NFD (e.g. the Japanese
+    dakuten in 'ヒラギノ明朝 ProN' is a combining U+3099), while browsers,
+    JSON clients and logs use NFC.  Without normalisation a family that was
+    listed by /api/fonts and echoed back by the frontend no longer matches
+    the internal map key and silently falls back to a random Latin face
+    (Arial Narrow Italic for Mincho names).  All lookups therefore compare
+    NFC strings and the font map exposes NFC keys.
+    """
+    return unicodedata.normalize("NFC", text or "")
 
 # ── Default font search paths ─────────────────────────────────
 # Fonts shipped inside the app (open-source faces such as Zen Old Mincho)
@@ -135,15 +150,16 @@ class TextOverlay:
             target_h = max(1, by2 - by)
             fitted = self._fit_size(
                 text, font_family, target_w, target_h, bold, italic,
-                letter_spacing=spacing, line_height=lh,
+                letter_spacing=spacing, line_height=lh, weight=weight,
             )
             # Auto-fit may always SHRINK text (long replacement text), but
             # must not GROW it much beyond the requested / sampled size: OCR
             # boxes carry padding around the original ink, so filling the
             # whole box renders ~15-20% larger than the neighbouring text and
-            # the glyphs crowd the table rules.  Cap growth at 5%.
+            # the glyphs crowd the table rules.  The sampler's font_size is
+            # metric-calibrated against the original ink, so allow only 2 %.
             if font_size:
-                cap = max(8, int(round(float(font_size) * 1.05)))
+                cap = max(8, int(round(float(font_size) * 1.02)))
                 fitted = min(fitted, cap)
 
             # ── Height-first matching (narrow-high / condensed originals) ──
@@ -162,17 +178,18 @@ class TextOverlay:
                     and not self._is_cjk_text(text)):
                 hs = self._fit_core_size(
                     text, font_family, float(target_core_h), bold, italic,
-                    letter_spacing=spacing, line_height=lh,
+                    letter_spacing=spacing, line_height=lh, weight=weight,
                 )
                 # never let the (taller) size overflow the box height
                 mx = self._max_size_in_height(
                     text, font_family, target_h, bold, italic,
-                    letter_spacing=spacing, line_height=lh,
+                    letter_spacing=spacing, line_height=lh, weight=weight,
                 )
                 hs = min(hs, mx)
                 if hs > fitted:
                     w_at, _, _ = self._measure_ink(
                         text, font_family, hs, bold, italic, spacing, lh,
+                        weight=weight,
                     )
                     sq = (target_w * 0.98) / max(1.0, w_at)
                     # A fixed-advance original (half-width roman face) is
@@ -194,7 +211,7 @@ class TextOverlay:
                         for sz in range(hs, fitted, -1):
                             w_s, _, _ = self._measure_ink(
                                 text, font_family, sz, bold, italic,
-                                spacing, lh,
+                                spacing, lh, weight=weight,
                             )
                             if (target_w * 0.98) / max(1.0, w_s) >= 0.78:
                                 candidate = sz
@@ -202,7 +219,7 @@ class TextOverlay:
                         if candidate > fitted:
                             w_c, _, _ = self._measure_ink(
                                 text, font_family, candidate, bold, italic,
-                                spacing, lh,
+                                spacing, lh, weight=weight,
                             )
                             fitted = candidate
                             squeeze = min(1.0, (target_w * 0.98) / max(1.0, w_c))
@@ -212,7 +229,8 @@ class TextOverlay:
             log.info("Auto-fit text → size=%dpx squeeze=%.2f cell=%.1f for bbox %dx%d",
                      font_size, squeeze, cell_use, target_w, target_h)
 
-        font = self._load_font(font_family, font_size, bold, italic, text)
+        font = self._load_font(font_family, font_size, bold, italic, text,
+                               weight=weight)
         rgba_color = self._parse_color(color, opacity)
         rgba_stroke = self._parse_color(stroke_color, 1.0) if stroke_width > 0 else None
 
@@ -606,11 +624,13 @@ class TextOverlay:
     def _measure_ink(self, text: str, font_family: str, size: int,
                      bold: bool, italic: bool,
                      letter_spacing: float = 0.0,
-                     line_height: float = 1.2):
+                     line_height: float = 1.2,
+                     weight: Optional[int] = None):
         """Return (ink_w, ink_h, core_h) for rendering *text* at *size*."""
         key = (text, font_family, int(size), bool(bold), bool(italic),
                round(float(letter_spacing or 0), 3),
-               round(float(line_height or 1.2), 3))
+               round(float(line_height or 1.2), 3),
+               int(weight) if weight is not None else None)
         cache = getattr(self, "_ink_measure_cache", None)
         if cache is None:
             cache = {}
@@ -619,7 +639,8 @@ class TextOverlay:
         if hit is not None:
             return hit
         try:
-            font = self._load_font(font_family, int(size), bold, italic, text)
+            font = self._load_font(font_family, int(size), bold, italic, text,
+                                   weight=weight)
             m = self._render_ink_mask(text, font, int(size),
                                       letter_spacing, line_height)
         except Exception:
@@ -635,7 +656,8 @@ class TextOverlay:
     def _fit_core_size(self, text: str, font_family: str,
                        target_core: float, bold: bool, italic: bool,
                        letter_spacing: float = 0.0,
-                       line_height: float = 1.2) -> int:
+                       line_height: float = 1.2,
+                       weight: Optional[int] = None) -> int:
         """Largest font size whose rendered CORE glyph height (digits /
         capitals) does not exceed *target_core*."""
         low, high = 6, 400
@@ -647,7 +669,7 @@ class TextOverlay:
             try:
                 _, _, ch = self._measure_ink(text, font_family, mid, bold,
                                              italic, letter_spacing,
-                                             line_height)
+                                             line_height, weight=weight)
             except Exception:
                 ch = 0.0
             if ch <= target_core + 0.01:
@@ -661,7 +683,8 @@ class TextOverlay:
                             target_h: int, bold: bool, italic: bool,
                             letter_spacing: float = 0.0,
                             line_height: float = 1.2,
-                            margin: float = 0.95) -> int:
+                            margin: float = 0.95,
+                            weight: Optional[int] = None) -> int:
         """Largest font size whose total rendered ink height fits *target_h*."""
         budget = target_h * margin
         low, high = 6, 400
@@ -673,7 +696,7 @@ class TextOverlay:
             try:
                 _, h, _ = self._measure_ink(text, font_family, mid, bold,
                                             italic, letter_spacing,
-                                            line_height)
+                                            line_height, weight=weight)
             except Exception:
                 h = 0.0
             if h <= budget:
@@ -690,6 +713,7 @@ class TextOverlay:
         margin: float = 0.95,
         letter_spacing: float = 0.0,
         line_height: float = 1.2,
+        weight: Optional[int] = None,
     ) -> int:
         """
         Binary-search the largest font_size where the ACTUAL rendered ink
@@ -716,7 +740,7 @@ class TextOverlay:
             try:
                 w, h, _ = self._measure_ink(text, font_family, mid, bold,
                                             italic, letter_spacing,
-                                            line_height)
+                                            line_height, weight=weight)
                 if w <= 0 and h <= 0:
                     w, h = float(target_w), float(target_h)
             except Exception:
@@ -737,13 +761,15 @@ class TextOverlay:
     # ── Font loading ─────────────────────────────────────────
     def _load_font(
         self, family: str, size: int, bold: bool, italic: bool,
-        text: str = "",
+        text: str = "", weight: Optional[int] = None,
     ) -> ImageFont.FreeTypeFont:
-        key = (family, size, bool(bold), bool(italic), text)
+        key = (family, size, bool(bold), bool(italic), text,
+               int(weight) if weight is not None else None)
         if key in self._font_cache:
             return self._font_cache[key]
 
-        font = self._find_font(family, bold, italic, size, text=text)
+        font = self._find_font(family, bold, italic, size, text=text,
+                               weight=weight)
         self._font_cache[key] = font
         return font
 
@@ -887,29 +913,42 @@ class TextOverlay:
 
     def _find_font(
         self, family: str, bold: bool, italic: bool, size: int,
-        text: str = "",
+        text: str = "", weight: Optional[int] = None,
     ) -> ImageFont.FreeTypeFont:
         """Load the best face for `family` + weight/slant + glyph coverage.
 
         If the requested family lacks glyphs needed by `text` (the sampler
         used to pick e.g. a Gujarati face for Chinese text), fall back to a
         CJK-capable family so the render never produces tofu boxes.
+
+        `weight` (CSS 100..900, optional) selects the face inside a family:
+        <=350 prefers a Light cut (thin scanned prints), >=600 the Bold cut,
+        otherwise Regular.  Family names are compared in NFC so names
+        round-tripped through the browser / JSON (NFC) still match the map
+        keys that macOS fontconfig reports in NFD.
         """
         cps = self._required_cps(text)
         want_cjk = self._is_cjk_text(text)
 
-        family_lower = (family or "").strip().lower()
+        family_lower = _nfc(family or "").strip().lower()
         font_map = self._get_font_map()
+
+        try:
+            w_req = int(weight) if weight is not None else (700 if bold else 400)
+        except (TypeError, ValueError):
+            w_req = 700 if bold else 400
+        bold_req = bool(bold) or w_req >= 600
+        light_req = (not bold_req) and w_req <= 350
 
         # Candidate families: requested one first (fuzzy), then script fallbacks.
         cand_families = []
         if family_lower:
             # exact names that match the requested family
             for name in font_map:
-                if name.lower() == family_lower:
+                if _nfc(name).lower() == family_lower:
                     cand_families.append(name)
             for name in font_map:
-                if family_lower in name.lower() and name not in cand_families:
+                if family_lower in _nfc(name).lower() and name not in cand_families:
                     cand_families.append(name)
         if want_cjk:
             fb = self.CJK_FALLBACK_FAMILIES
@@ -918,7 +957,7 @@ class TextOverlay:
         for pref in fb:
             pl = pref.lower()
             for name in font_map:
-                if pl in name.lower() and name not in cand_families:
+                if pl in _nfc(name).lower() and name not in cand_families:
                     cand_families.append(name)
 
         # Pick best face among candidate files.
@@ -931,18 +970,34 @@ class TextOverlay:
                 continue
             for f in covered_faces:
                 sc = 0.0
-                nl = name.lower()
+                nl = _nfc(name).lower()
                 if nl == family_lower:
                     sc += 10
                 elif family_lower and family_lower in nl:
                     sc += 5
                 # weight/slant preference
-                if bold:
-                    sc += 3 if f["weight"] >= 180 else -2
+                fw = int(f.get("weight", 80))
+                if bold_req:
+                    if fw >= 180:
+                        sc += 4
+                    elif fw >= 100:
+                        sc += 0
+                    else:
+                        sc -= 3
+                elif light_req:
+                    if fw <= 60:
+                        sc += 4
+                    elif fw < 150:
+                        sc += 0
+                    else:
+                        sc -= 4
                 else:
-                    sc += -3 if f["weight"] >= 180 else 1
-                    if f["weight"] <= 50:
-                        sc -= 1
+                    if 60 < fw < 180:
+                        sc += 3
+                    elif fw <= 60:
+                        sc -= 2
+                    else:
+                        sc -= 3
                 if italic:
                     sc += 3 if f["italic"] else -2
                 else:
@@ -962,7 +1017,7 @@ class TextOverlay:
                     best = (sc, path, f["index"])
             # First family in preference order with a usable face wins
             # (unless the requested family itself matched).
-            if best is not None and name.lower() != family_lower:
+            if best is not None and _nfc(name).lower() != family_lower:
                 break
 
         if best is not None:
@@ -1011,19 +1066,21 @@ class TextOverlay:
             for line in out.strip().splitlines():
                 if ":" in line:
                     name, path = line.split(":", 1)
-                    font_map[name.strip()] = Path(path.strip())
+                    # NFC keys: macOS reports Japanese/CJK family names in
+                    # NFD; browsers and JSON clients send them back in NFC.
+                    font_map.setdefault(_nfc(name.strip()), Path(path.strip()))
         except Exception:
             # Manual scan fallback
             for d in FONT_DIRS:
                 if d.exists():
                     for p in _iter_font_files(d):
-                        font_map[p.stem] = p
+                        font_map.setdefault(_nfc(p.stem), p)
 
         # Always include the app's bundled fonts: fc-list on some systems
         # (or fontconfig dirs) does not index app/fonts.
         if APP_FONT_DIR.exists():
             for p in _iter_font_files(APP_FONT_DIR):
-                font_map.setdefault(p.stem, p)
+                font_map.setdefault(_nfc(p.stem), p)
 
         self._font_map = font_map
         return font_map

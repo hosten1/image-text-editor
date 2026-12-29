@@ -579,3 +579,28 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 ### 17.3 验证
 - `node tests/js/test_workspace_view_preview.js`：`ALL VIEW-TOGGLE CHECKS PASSED`；`pytest -q`：89 passed。
 - Edge 无头 + CDP 端到端：上传 → 选 `130/90mmHg` 输入 `110/50mmHg` 应用成功（`replacedText` 已记录）→ 切到 `医院健康体检表`：`propText` 为该区域自身 OCR、`leaked=false`、自动适配为开、预览显示在自身识别框 → 切回 `130/90mmHg` 恢复 `110/50mmHg`；`events []` 无 JS 报错（截图 `/tmp/ui-shots/app_after_switch.png`）。
+
+---
+
+## 18. 字体匹配与替换还原准确性修复（2026-12-29）
+
+### 18.1 现象（用户反馈「字的匹配还是有问题 不准」）
+- 同一张体检表照片（1280×1706）22 个文字区域，字体识别在 8 处不稳/错误：`体检时间…`、`籍贯`、`联系电话`、`身高`、`左一` 被黑体/日文 Gothic 抢走，`58kg`、`169cm` 落到 `ヒラギノ明朝 ProN` / `AppleMyungjo`，只有部分区域是 `Songti`；标题被误判 `strikethrough=True`（替换后画出删除线）。
+- 替换渲染：`血压` 采样 `font_size=43`（实际 em≈34），替换字比原字高约 25%、且用宋体 Regular 字面，笔画明显更粗；数字行用 `130/90mmHg` 替换后 `37px` 偏大偏粗。
+- 字体名 NFD/NFC：macOS `fc-list` 给出的 `ヒラギノ明朝 ProN` 键是 NFD，前端/JSON 回传 NFC 名时 `_find_font` 匹配不到，回退 `Arial Narrow Italic`（斜体）。
+
+### 18.2 改动
+- `app/text_overlay.py`
+  - 新增 `_nfc()`；`_get_font_map()` 键统一 NFC（`setdefault`）；`_find_font()` 全部按 NFC 比较，修复 Mincho 等含浊音名的回退成斜体问题。
+  - 支持按字重选字面：`_find_font/_load_font/_measure_ink/_fit_size/_fit_core_size/_max_size_in_height` 新增可选 `weight`；`<=350` 选 Light 字面、`>=600` 选 Bold/Black、其余 Regular。`add_text` 把 `weight` 透传到拟合与最终渲染，并在返回 `applied` 后由前端/后端共用。
+  - `add_text` auto-fit 的增长上限由 `1.05×` 收到 `1.02×`（采样字号已按原字墨迹标定，不再靠放大填满 OCR 框）。
+- `app/font_sampler.py`
+  - `_slide_glyph_score()`：同一候选字体整行共用**一个**字号（取逐字 NCC 均值最大的字号），字形渲染模糊 σ 从 0.8 提到 1.6（近似扫描/拍照点扩散）；避免粗笔画黑体靠逐字挑小字号压过真实宋体。
+  - `_match_fonts()` 先验：CJK 文本按 `weight` 区分标题/正文——宋体类 +0.06；中文黑体类粗体 +0.02、常规体 −0.05；日韩 Gothic −0.02/−0.06；日韩 Mincho/Myungjo −0.015；Arial Unicode/NISC −0.06。半角数字行（`cell_width>4`）宋体 +0.03、Mincho/Myungjo +0.01、Gothic −0.02。匹配用 `clean_alpha = alpha * text_pixel_mask`，排除已被 `_clean_text_mask` 去掉的表格线。
+  - 新增 `_calibrate_font_size()`：用匹配到的字体实际渲染，按原字 `actual_text_h / actual_core_h / actual_text_w` 加权误差在初始字号 0.55–1.35× 内选最优 em（短 CJK 以墨高为主；长 CJK 以宽+核心高为主；半角 cell 行以核心高为主、忽略宽度）。`血压` 43→34、`体重` 43→35、`130/90mmHg` 30→36、`58kg` 29→36、`169cm` 30→36。
+  - 新增 `_match_face_weight()`：按观测 alpha 覆盖密度与 Light/Regular/Bold 实际渲染密度比对选字面（密度说粗体但 Bold 字面明显过重时降回 Light/Regular）；`clean_alpha` 排除表格线后 `女/无/左一` 不再被误升 Bold。
+  - 新增 `_refine_letter_spacing()`：纯 CJK 多字标签按 `(原字墨宽 − 渲染墨宽)/(字数−1)` 估计字距，`血 压`→约 15px，替换后保留表单标签的宽字距。
+  - `_detect_decorations(mask, n_chars=None)`：下划线/删除线必须是「厚度 ≤ max(4, 12% 墨高) 的细带」且带内存在覆盖率 ≥0.82、连续长度 ≥65% 墨宽的单行横线；单字（`n_chars==1`）不判删除线。标题与 `女/无` 不再误判，真实下划线/删除线仍可检出。
+- 验证（本机用户原图 `temp/30d957bd-…/source.png` 22 个区域）：标题 `STHeiti Medium`（700），其余 21 个区域全部 `Songti`（正文 300/Light，`is_serif=True`，`strikethrough=False`）。
+- 端到端 `/api/replace-region`：`130/90mmHg→120/70mmHg`、`58kg→62kg`、`169cm→172cm`、`血压→脉搏`、`体重→腰围`、`身高→胸围`、`左一→右二`、`女→男`、标题与体检时间替换后字号/字重/衬线/字距与原字一致（对照图 `/tmp/ui-shots/e2e/*.png`）。
+- 测试：`tests/test_font_state.py` 新增 9 项（NFC 键与 NFC 查询、Light/Regular/Bold 字面选择、密集 CJK/单字不误判删除线、真实删除线检出、Songti 合成样本匹配首选、字号标定回收、Light 字面判定、标签字距）；`pytest -q` **99 passed**；`node tests/js/test_workspace_view_preview.js` 全过。
