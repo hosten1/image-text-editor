@@ -28,6 +28,7 @@ from font_sampler import FontSampler
 from auto_detector import AutoTextDetector
 from blender import NaturalBlender
 from batch_processor import BatchProcessor, DESKTOP
+from deskew import deskew_image
 from i18n import tr, current_lang
 
 # ── Config ────────────────────────────────────────────────────
@@ -177,14 +178,28 @@ def upload():
         img = ImageOps.exif_transpose(img)
     except Exception:
         pass
+    # Auto-straighten skewed photos/scans before storing the session source:
+    # table rules, OCR boxes, font sampling and replacement all assume an
+    # upright document.  Failing to deskew must never block the upload.
+    deskew_angle = 0.0
+    try:
+        import numpy as np
+        rgb = np.array(img.convert("RGB"))
+        rgb, deskew_angle = deskew_image(rgb)
+        img = Image.fromarray(rgb)
+    except Exception as e:
+        log.warning("Deskew skipped: %s", e)
+        deskew_angle = 0.0
     img = img.convert("RGBA")
     img.save(dest, "PNG")
 
-    log.info("Uploaded image → session %s (%dx%d)", session_id, img.width, img.height)
+    log.info("Uploaded image → session %s (%dx%d, deskew %.2f°)",
+             session_id, img.width, img.height, deskew_angle)
     return jsonify({
         "session_id": session_id,
         "width": img.width,
         "height": img.height,
+        "deskew_angle": round(float(deskew_angle), 2),
         "image_url": f"/api/session/{session_id}/source.png",
     })
 

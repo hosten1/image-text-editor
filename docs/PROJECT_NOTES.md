@@ -604,3 +604,26 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 - 验证（本机用户原图 `temp/30d957bd-…/source.png` 22 个区域）：标题 `STHeiti Medium`（700），其余 21 个区域全部 `Songti`（正文 300/Light，`is_serif=True`，`strikethrough=False`）。
 - 端到端 `/api/replace-region`：`130/90mmHg→120/70mmHg`、`58kg→62kg`、`169cm→172cm`、`血压→脉搏`、`体重→腰围`、`身高→胸围`、`左一→右二`、`女→男`、标题与体检时间替换后字号/字重/衬线/字距与原字一致（对照图 `/tmp/ui-shots/e2e/*.png`）。
 - 测试：`tests/test_font_state.py` 新增 9 项（NFC 键与 NFC 查询、Light/Regular/Bold 字面选择、密集 CJK/单字不误判删除线、真实删除线检出、Songti 合成样本匹配首选、字号标定回收、Light 字面判定、标签字距）；`pytest -q` **99 passed**；`node tests/js/test_workspace_view_preview.js` 全过。
+
+---
+
+## 19. 上传后自动转正（倾斜校正）（2026-12-29）
+
+### 19.1 现象
+- 用户上传的体检表是手机拍摄照片，整张纸相对画框倾斜约 1.4°：表格线斜着、自动识别框和文字基线跟着歪，替换后的文字也沿斜线排布，观感明显不对。
+- 根因：上传只做了 EXIF 方向校正，没有对「拍摄倾斜」做几何校正；后续识别/采样/替换全部假设文档是横平竖直的。
+
+### 19.2 改动
+- 新增 `app/deskew.py`
+  - `estimate_skew_angle(img, max_angle=12.0)`：灰度缩放长边到 1000 → `adaptiveThreshold` → `HoughLinesP`（`minLineLength≈0.22×短边`、`maxLineGap=8`、`theta=π/720`），角度归一到 `(-90, 90]`；`|ang|≤12` 归横线、`|ang±90|≤12` 归竖线（映射为同一符号）；按线长加权取中位数；横线优先（≥3 条且总长 ≥1.2×max(H,W)），横竖都强且相差 ≤1.0° 时取均值；证据不足或角度不现实返回 0.0。支持 RGB / 灰度输入。
+  - `_rotate_expand()`：`getRotationMatrix2D` + `warpAffine(INTER_CUBIC, BORDER_REPLICATE)`，扩展画布保证不裁内容。
+  - `deskew_image(img, min_angle=0.35, max_angle=10.0, max_passes=2)`：最多两遍「估计→旋转」，第二遍消除 Hough 量化残差；已正或不可靠原样返回 `(img, 0.0)`；超 `MAX_DESKEW_ANGLE` 视为误检不旋转。
+- `app/app.py::upload()`：EXIF 校正后、存 `source.png` 前调用 `deskew_image`（numpy RGB），返回新增 `deskew_angle`（带符号角度，正值=逆时针转），`width/height` 为转正后的实际尺寸；转正异常只记 warning、不阻塞上传。
+- `app/static/js/editor.js::handleFileSelect`：`deskew_angle` 绝对值 ≥0.1 时提示 `已自动转正（{v}°）✓`，否则仍是 `图片上传成功 ✓`；`S.imageW/H`、`imageInfo`、`onSessionReady` 均使用转正后的 `d.width/d.height`。
+- `app/static/js/i18n.js`：新增 `msg.deskewed`（中：`已自动转正（{v}°）✓` / 英：`Auto-straightened ({v}°) ✓`）。
+
+### 19.3 验证
+- 算法：合成网格 +3°/-3°/+1.1°/-2.5°/+6°/0° 估计分别为 -2.99/+3.04/-1.0/+2.48/-6.02/0.0，转正后残余角 0.0；真实图 `/api/upload` 返回 `deskew_angle=-1.38`，尺寸 1706×1280 → 1322×1737（竖版扩展画布）。
+- 端到端（Flask 5001 + IOPaint 8080）：上传原图 → 自动识别 44 个区域（localocr）识别框全部贴合转正后的文字与表格线（`/tmp/ui-shots/e2e/boxes_deskewed.png`）→ `/api/replace-region` 替换 `罗永艳→张三`、`130/90mmHg→120/80mmHg`、`汉滨区第三人民医院健康体检表→汉滨区第二人民医院健康体检表`，字体/字号/字重匹配自然、基线水平（`/tmp/ui-shots/e2e/replace_cmp.png`、`result_small.png`）。
+- 测试：新增 `tests/test_deskew.py` 14 项（已知倾角回收、平直/空白/小图返回 0、灰度输入、转正后残差、内容像素不丢失、已正图 no-op、超 10° 不转、`/api/upload` 返回角度/尺寸/落盘图已转正、平直图返回 0）；`pytest -q` **113 passed**；`node tests/js/test_workspace_view_preview.js` 全过。
+- 说明：「查找替换」(`/api/replace-word`) 走各自的逐区域旋转纠正，未接入整图转正。

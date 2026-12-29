@@ -203,7 +203,11 @@ async function handleFileSelect(file) {
     // New 3-pane workspace: reset state + auto-detect text
     if (typeof onSessionReady === 'function') onSessionReady(file, d);
 
-    toast(t('msg.upload_ok'), 'success');
+    if (d.deskew_angle && Math.abs(d.deskew_angle) >= 0.1) {
+      toast(t('msg.deskewed', { v: Math.abs(d.deskew_angle).toFixed(1) }), 'success');
+    } else {
+      toast(t('msg.upload_ok'), 'success');
+    }
   } catch (err) {
     toast(err.message, 'error');
   } finally {
