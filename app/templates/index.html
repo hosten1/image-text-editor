@@ -7,458 +7,552 @@
   <link rel="stylesheet" href="/static/css/style.css">
 </head>
 <body class="ws-body">
-  <!-- ── Top bar ────────────────────────────────────────── -->
-  <header class="ws-topbar">
-    <div class="ws-topbar-left">
-      <span class="logo" data-i18n="app.logo">🖼 图片文字编辑器</span>
+
+<!-- ── SVG icon sprite (1.7px stroke, 24 grid) ─────────────── -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-type" viewBox="0 0 24 24"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></symbol>
+  <symbol id="i-brush" viewBox="0 0 24 24"><path d="m14.62 17.9-10.68-2.91"/><path d="M18.38 2.62a1 1 0 1 1 3 3l-4.02 4.02a.5.5 0 0 0 0 .71l.94.94a2.41 2.41 0 0 1 0 3.41l-.94.94a.5.5 0 0 1-.71 0L8.35 7.35a.5.5 0 0 1 0-.71l.94-.94a2.41 2.41 0 0 1 3.41 0l.94.94a.5.5 0 0 0 .71 0z"/><path d="M9 8c-1.8 2.71-3.97 3.46-6.58 3.95a.51.51 0 0 0-.3.82l7.32 8.88a1 1 0 0 0 1.18.2C12.74 20.4 16 16.79 16 15"/></symbol>
+  <symbol id="i-replace" viewBox="0 0 24 24"><path d="M4 8h13"/><path d="m14 5 3 3-3 3"/><path d="M20 16H7"/><path d="m10 13-3 3 3 3"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7.5"/><path d="m20.5 20.5-4.2-4.2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-al-left" viewBox="0 0 24 24"><path d="M21 6H3M15 12H3M17 18H3"/></symbol>
+  <symbol id="i-al-center" viewBox="0 0 24 24"><path d="M21 6H3M17 12H7M19 18H5"/></symbol>
+  <symbol id="i-al-right" viewBox="0 0 24 24"><path d="M21 6H3M21 12H9M21 18H7"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></symbol>
+</svg>
+
+<!-- ── Top bar ─────────────────────────────────────────────── -->
+<header class="ws-topbar">
+  <div class="ws-topbar-left">
+    <span class="brand-mark">文</span>
+    <span class="logo" data-i18n="app.logo">图片文字编辑器</span>
+  </div>
+
+  <div class="ws-topbar-center">
+    <div class="file-chip">
+      <svg class="ic"><use href="#i-image"/></svg>
+      <span id="topFilename" class="top-filename">先打开一张图片</span>
+      <svg class="ic chev"><use href="#i-chev"/></svg>
     </div>
-    <div class="ws-topbar-center">
-      <span id="topFilename" class="top-filename" data-i18n="ws.empty_list">先打开一张图片</span>
+  </div>
+
+  <div class="ws-topbar-right">
+    <div id="statusBar" class="engine" data-i18n-title="ws.engine_tip" title="本地修复引擎状态">
+      <span class="dot" id="dotIopaint"></span><span id="lblIopaint" data-i18n="ws.engine">修复引擎</span>
+      <span class="dot dot-extra" id="dotComfy"></span><span id="lblComfy" class="extra-engine">ComfyUI</span>
     </div>
-    <div class="ws-topbar-right">
-      <div class="lang-switch" id="langSwitch" role="group" aria-label="Language / 语言">
-        <button class="lang-btn" data-lang="zh" onclick="setLang('zh')">中文</button>
-        <button class="lang-btn" data-lang="en" onclick="setLang('en')">EN</button>
-      </div>
-      <div id="statusBar" class="status-bar">
-        <span class="dot" id="dotIopaint"></span><span id="lblIopaint">IOPaint</span>
-        <span class="dot" id="dotComfy"></span><span id="lblComfy">ComfyUI</span>
-      </div>
-      <label class="btn btn-soft btn-sm" for="fileInput" data-i18n="ws.open">📂 打开图片</label>
-      <input type="file" id="fileInput" accept="image/*" style="display:none">
-      <button class="btn btn-soft btn-sm" id="btnUndo" onclick="undoStep()" data-i18n="ws.undo">↩ 撤销</button>
-      <button class="btn btn-primary btn-sm" id="btnSave" onclick="saveImage()" data-i18n="ws.save">💾 保存</button>
-      <button class="btn btn-primary btn-sm" id="btnDownload" style="display:none"
-              onclick="downloadImage()" data-i18n="ws.download">⬇ 下载</button>
+
+    <div class="lang-switch" id="langSwitch" role="group" aria-label="Language / 语言">
+      <button class="lang-btn active" data-lang="zh" onclick="setLang('zh')">中</button>
+      <button class="lang-btn" data-lang="en" onclick="setLang('en')">EN</button>
     </div>
-  </header>
 
-  <!-- ── 3-pane workspace ───────────────────────────────── -->
-  <main class="ws-main">
+    <button class="icon-btn ws-edit-only" id="btnUndo" onclick="undoStep()" data-i18n-title="ws.undo" title="撤销">
+      <svg class="ic"><use href="#i-undo"/></svg>
+    </button>
+    <label class="btn btn-ghost ws-edit-only" for="fileInput" data-i18n-title="ws.open" title="打开图片">
+      <svg class="ic"><use href="#i-folder"/></svg><span data-i18n="ws.open">打开图片</span>
+    </label>
+    <input type="file" id="fileInput" accept="image/*" style="display:none">
+    <button class="btn btn-ghost ws-edit-only" id="btnSave" onclick="saveImage()" data-i18n-title="ws.save_tip" title="保存到输出目录">
+      <svg class="ic"><use href="#i-save"/></svg><span data-i18n="ws.save">保存</span>
+    </button>
+    <button class="btn btn-dark ws-edit-only" id="btnDownload" onclick="saveAndDownload()" data-i18n-title="ws.download_tip" title="保存并下载">
+      <svg class="ic"><use href="#i-download"/></svg><span data-i18n="ws.download">下载</span>
+    </button>
+    <button class="btn btn-dark ws-empty-only" id="btnOpenEmpty" onclick="document.getElementById('fileInput').click()">
+      <svg class="ic"><use href="#i-folder"/></svg><span data-i18n="ws.open">打开图片</span>
+    </button>
+  </div>
+</header>
 
-    <!-- Left: tool rail + detected text list -->
-    <aside class="ws-left">
-      <nav class="ws-rail" id="wsRail">
-        <button class="rail-btn active" data-tool="replace" onclick="setMode('replace')"
-                data-i18n-title="ws.tool.replace" title="文字替换">T</button>
-        <button class="rail-btn" data-tool="mask" onclick="setMode('mask')"
-                data-i18n-title="ws.tool.mask" title="手动涂抹">🖌</button>
-        <button class="rail-btn" data-tool="findreplace" onclick="setMode('findreplace')"
-                data-i18n-title="ws.tool.findreplace" title="查找替换">🔤</button>
-        <button class="rail-btn" data-tool="batch" onclick="setMode('batch')"
-                data-i18n-title="ws.tool.batch" title="批量处理">⚡</button>
-      </nav>
+<!-- ── 4-column workspace ──────────────────────────────────── -->
+<main class="ws-main">
 
-      <div class="ws-list-pane" id="wsListPane">
-        <div id="wsReplacePane">
-          <div class="ws-pane-head">
-            <span data-i18n="ws.texts_title">识别到的文字</span>
-            <button class="btn btn-soft btn-xs" id="btnDetect" onclick="runAutoDetect()">
-              <span id="detectBtnLabel" data-i18n="ws.detect">🔍 自动识别文字</span>
-            </button>
-          </div>
-          <p class="ws-pane-hint" data-i18n="ws.texts_hint">点击列表中的文字，或直接点击画布上的文字框，即可开始替换。</p>
-          <div id="wsTextList" class="ws-text-list"></div>
-          <button class="btn btn-soft full-width mt-sm" id="btnAddTextBox2" onclick="startAddTextBox()" data-i18n="ws.add_textbox">＋ 文本框</button>
+  <!-- Tool rail -->
+  <nav class="ws-rail" id="wsRail">
+    <button class="rail-btn active" data-tool="replace" onclick="setMode('replace')"
+            data-i18n-title="ws.tool.replace_tip" title="文字替换">
+      <svg class="ic"><use href="#i-type"/></svg><span data-i18n="ws.tool.replace">文字</span>
+    </button>
+    <button class="rail-btn" data-tool="mask" onclick="setMode('mask')"
+            data-i18n-title="ws.tool.mask_tip" title="手动涂抹">
+      <svg class="ic"><use href="#i-brush"/></svg><span data-i18n="ws.tool.mask">涂抹</span>
+    </button>
+    <button class="rail-btn" data-tool="findreplace" onclick="setMode('findreplace')"
+            data-i18n-title="ws.tool.findreplace_tip" title="查找替换">
+      <svg class="ic"><use href="#i-replace"/></svg><span data-i18n="ws.tool.findreplace">替换</span>
+    </button>
+    <button class="rail-btn" data-tool="batch" onclick="setMode('batch')"
+            data-i18n-title="ws.tool.batch_tip" title="批量处理">
+      <svg class="ic"><use href="#i-layers"/></svg><span data-i18n="ws.tool.batch">批量</span>
+    </button>
+  </nav>
+
+  <!-- Left: detected text list + tool sub-panels -->
+  <aside class="ws-list-panel" id="wsListPanel">
+
+    <div id="wsReplacePane" class="ws-replace-pane">
+      <div class="list-head">
+        <div class="list-title">
+          <span data-i18n="ws.texts_title">识别文字</span>
+          <span class="count" id="wsTextCount">0</span>
         </div>
-
-        <!-- Manual mask panel -->
-        <section id="panelMask" class="ws-subpanel hidden">
-          <h3 data-i18n="ws.tool.mask">手动涂抹</h3>
-          <p class="hint" data-i18n="mask.hint">用画笔涂抹要替换的文字，然后点击“确认为替换区域”。</p>
-          <div class="field">
-            <label><span data-i18n="mask.brush">画笔大小</span> <span id="maskOpVal" class="prop-mono">24</span></label>
-            <input type="range" id="brushSize" min="4" max="120" value="24" oninput="document.getElementById('maskOpVal').textContent=this.value">
-          </div>
-          <div class="fmt-row">
-            <button class="fmt-btn active" id="btnBrush" onclick="setTool('brush')" title="画笔">🖌</button>
-            <button class="fmt-btn" id="btnEraser" onclick="setTool('eraser')" title="橡皮">⌫</button>
-            <button class="fmt-btn" onclick="undoMask()" title="撤销">↺</button>
-            <span class="fmt-sep"></span>
-            <button class="btn btn-soft btn-xs" onclick="clearMask()" data-i18n="mask.clear">清除遮罩</button>
-          </div>
-          <button class="btn btn-primary full-width mt-sm" id="btnMaskApply" onclick="applyMaskRegion()" data-i18n="mask.apply_region">✓ 确认为替换区域</button>
-        </section>
-
-        <!-- Batch panel (kept from previous UI) -->
-        <section id="panelBatch" class="ws-subpanel hidden">
-          <h3 data-i18n="batch.title">⚡ 批量文字替换</h3>
-          <p class="hint" data-i18n-html="batch.hint_html">
-            自动处理文件夹中的<strong>所有图片</strong>——识别文字、擦除文字，并按原字体和原位置重新渲染替换文字。
-          </p>
-          <div class="field">
-            <label data-i18n="batch.folder">源文件夹</label>
-            <div class="folder-input-row">
-              <input type="text" id="batchFolder" value="" placeholder="~/Desktop">
-              <button class="btn btn-sm" onclick="batchScanFolder()" data-i18n="batch.scan">扫描</button>
-            </div>
-          </div>
-          <div id="batchScanResult" class="batch-scan-list hidden"></div>
-          <div class="field">
-            <label><span data-i18n="batch.repl">替换文字</span> <span class="hint-chip" data-i18n="batch.repl_chip">应用到所有识别到的文字</span></label>
-            <textarea id="batchReplaceText" rows="2"
-              data-i18n-placeholder="batch.repl_ph" placeholder="输入要填入每个识别区域的文字…"></textarea>
-          </div>
-          <div id="batchRegionOverrides" class="batch-region-overrides hidden">
-            <div class="field-label-row">
-              <label><span data-i18n="batch.per_region">按区域单独设置</span> <span class="hint-chip" data-i18n="batch.optional">可选</span></label>
-              <button class="btn btn-sm" id="btnToggleOverrides" onclick="toggleRegionOverrides()" data-i18n="batch.hide">隐藏</button>
-            </div>
-            <div id="batchOverridesList"></div>
-          </div>
-          <div class="two-col mt-sm">
-            <div class="field">
-              <label><span data-i18n="batch.font_size_ov">字号覆盖</span> <span class="hint-chip" data-i18n="batch.px_optional">px，可选</span></label>
-              <input type="number" id="batchFontSize" data-i18n-placeholder="batch.auto" placeholder="自动" min="6" max="300">
-            </div>
-            <div class="field">
-              <label><span data-i18n="batch.color_ov">颜色覆盖</span> <span class="hint-chip" data-i18n="batch.optional">可选</span></label>
-              <input type="color" id="batchColor" value="#000000">
-              <label class="checkbox-label" style="margin-top:4px">
-                <input type="checkbox" id="batchColorAuto" checked onchange="toggleBatchColorAuto(this.checked)">
-                <span data-i18n="batch.auto_detect">自动识别</span>
-              </label>
-            </div>
-          </div>
-          <div class="two-col">
-            <div class="field">
-              <label data-i18n="batch.model">修复模型</label>
-              <select id="batchModel">
-                <option value="lama" data-i18n="model.lama_short">LaMa（推荐）</option>
-                <option value="mat">MAT</option>
-                <option value="zits">ZITS</option>
-              </select>
-            </div>
-            <div class="field">
-              <label><span data-i18n="batch.prompt">修复提示词</span> <span class="hint-chip" data-i18n="batch.optional">可选</span></label>
-              <input type="text" id="batchPrompt" data-i18n-placeholder="batch.prompt_ph" placeholder="无缝背景…">
-            </div>
-          </div>
-          <div id="batchProgress" class="progress-wrap hidden">
-            <div class="progress-bar"><div id="batchProgressFill" class="progress-fill"></div></div>
-            <span id="batchProgressLabel" data-i18n="batch.processing">处理中…</span>
-          </div>
-          <button class="btn btn-primary full-width mt-sm" id="btnRunBatch" onclick="runBatch()" data-i18n="batch.run">
-            🚀 开始批量替换
-          </button>
-          <div id="batchResults" class="batch-results hidden"></div>
-          <div class="field mt-sm">
-            <button class="btn btn-soft full-width" onclick="viewBatchLog()" data-i18n="batch.view_log">
-              📋 查看日志
-            </button>
-            <div id="batchLogView" class="batch-log hidden"></div>
-          </div>
-        </section>
-
-        <!-- Find & Replace panel -->
-        <section id="panelFindReplace" class="ws-subpanel hidden">
-          <h3 data-i18n="fr.title">🔤 查找并替换文字</h3>
-          <p class="hint" data-i18n="fr.hint">
-            上传图片，输入要查找的文字和替换后的文字。AI 会自动定位文字，无需涂抹遮罩。
-          </p>
-          <div id="frDropZone" class="fr-drop-zone">
-            <div class="drop-content">
-              <div class="drop-icon">⬆</div>
-              <p data-i18n="drop.drag">将图片拖到此处</p>
-              <p class="drop-sub" data-i18n="drop.or">或</p>
-              <label class="btn btn-primary" for="frFileInput" data-i18n="drop.choose">选择图片</label>
-              <input type="file" id="frFileInput" accept="image/*" style="display:none">
-              <p class="drop-hint" data-i18n="fr.drop_hint">PNG · JPG · WEBP · BMP · TIFF</p>
-            </div>
-          </div>
-          <div id="frPreviewWrap" class="fr-preview-wrap hidden">
-            <div class="fr-preview-header">
-              <span id="frFileName" class="fr-filename"></span>
-              <button class="btn btn-sm" onclick="frReset()" data-i18n="fr.change">✕ 更换图片</button>
-            </div>
-            <img id="frPreview" class="fr-preview-img" data-i18n-alt="fr.preview_alt" alt="预览">
-          </div>
-          <div class="field mt-sm">
-            <label data-i18n="fr.pairs">查找 → 替换 对照</label>
-            <div id="frPairList" class="fr-pair-list"></div>
-            <button class="btn btn-sm mt-sm" onclick="frAddPair()" data-i18n="fr.add_pair">＋ 添加一组</button>
-          </div>
-          <div class="two-col mt-sm">
-            <div class="field">
-              <label data-i18n="fr.model">修复模型</label>
-              <select id="frModel">
-                <option value="mat" data-i18n="model.mat_doc">MAT — 文档（默认）</option>
-                <option value="lama" data-i18n="model.lama_fast">LaMa — 快速且自然</option>
-                <option value="zits" data-i18n="model.zits">ZITS — 精细细节</option>
-              </select>
-            </div>
-            <div class="field">
-              <label><span data-i18n="fr.font">指定字体</span> <span class="hint-chip" data-i18n="batch.optional">可选</span></label>
-              <input type="text" id="frFont" data-i18n-placeholder="fr.font_ph" placeholder="例如 Arial">
-            </div>
-          </div>
-          <div class="field">
-            <label class="checkbox-label">
-              <input type="checkbox" id="frAutoRotate" checked>
-              <span data-i18n="fr.autorotate">自动校正旋转 / 倾斜的图片</span>
-            </label>
-          </div>
-          <button class="btn btn-primary full-width mt-sm" id="btnRunFR" onclick="runFindReplace()" data-i18n="fr.run">
-            🔤 开始查找替换
-          </button>
-          <div id="frResult" class="fr-result hidden">
-            <div class="fr-result-header">
-              <span class="fr-result-title" data-i18n="fr.result_title">处理结果</span>
-            </div>
-            <img id="frResultImg" class="fr-result-img" data-i18n-alt="fr.result_alt" alt="结果">
-            <div id="frSummary" class="fr-summary"></div>
-            <a id="frDownloadBtn" class="btn btn-primary full-width mt-sm"
-               download="word_replaced.png" target="_blank" data-i18n="fr.download">
-              ⬇ 下载结果
-            </a>
-            <button class="btn btn-soft full-width mt-sm" onclick="frStartOver()" data-i18n="fr.again">
-              🔄 换一张图片继续替换
-            </button>
-          </div>
-        </section>
-      </div>
-    </aside>
-
-    <!-- Center: canvas stage -->
-    <section class="ws-center" id="canvasWrapper">
-      <!-- Empty state / drop zone -->
-      <div id="dropZone" class="ws-dropzone">
-        <div class="drop-content">
-          <div class="drop-icon">⬆</div>
-          <p data-i18n="drop.drag">将图片拖到此处</p>
-          <p class="drop-sub" data-i18n="drop.or">或</p>
-          <label class="btn btn-primary" for="fileInput" data-i18n="drop.choose">选择图片</label>
-          <p class="drop-hint" data-i18n="drop.hint">PNG · JPG · WEBP · BMP · TIFF（最大 50 MB）</p>
-        </div>
+        <button class="link-btn" id="btnDetect" onclick="runAutoDetect()" data-i18n-title="ws.detect_tip" title="重新识别图中文字">
+          <svg class="ic"><use href="#i-refresh"/></svg><span id="detectBtnLabel" data-i18n="ws.detect">重新识别</span>
+        </button>
       </div>
 
-      <!-- Canvas stack -->
-      <div id="canvasStack" class="canvas-stack hidden">
-        <canvas id="cvBase"></canvas>
-        <canvas id="cvMask" class="cv-overlay"></canvas>
-        <canvas id="cvText" class="cv-overlay hidden"></canvas>
-        <div id="textCursor" class="text-cursor hidden">+</div>
+      <div class="list-scroll" id="wsListScroll">
+        <div id="wsTextList" class="ws-text-list"></div>
       </div>
 
-      <!-- Bottom floating bar -->
-      <div id="zoomControls" class="ws-bottombar hidden">
-        <div class="ws-view-switch" id="viewSwitch">
-          <button class="pill-btn view-btn active" id="btnViewResult" onclick="setViewMode('result')"
-                  data-i18n="ws.view_result" data-i18n-title="ws.view_result_tip"
-                  title="查看替换后的整体效果" aria-pressed="true">👁 预览替换效果</button>
-          <button class="pill-btn view-btn" id="btnViewOriginal" onclick="setViewMode('original')"
-                  data-i18n="ws.view_original" data-i18n-title="ws.view_original_tip"
-                  title="查看替换前的原图文字（替换文字叠加显示在原文字上方）" aria-pressed="false">🖼 显示原文字</button>
+      <div class="list-foot">
+        <button class="add-textbox" id="btnAddTextBox2" onclick="startAddTextBox()" data-i18n-title="ws.add_textbox_tip" title="在画布上拖出一个新文本框">
+          <svg class="ic"><use href="#i-plus"/></svg><span data-i18n="ws.add_textbox">添加文本框</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Manual mask panel -->
+    <section id="panelMask" class="ws-subpanel hidden">
+      <div class="panel-title">
+        <svg class="ic"><use href="#i-brush"/></svg><span data-i18n="ws.tool.mask">涂抹</span>
+      </div>
+      <p class="hint" data-i18n="mask.hint">用画笔涂抹要替换的文字，然后点击“确认为替换区域”。</p>
+      <div class="field">
+        <label><span data-i18n="mask.brush">画笔大小</span> <span id="maskOpVal" class="prop-mono">24</span></label>
+        <input type="range" id="brushSize" min="4" max="120" value="24" oninput="document.getElementById('maskOpVal').textContent=this.value">
+      </div>
+      <div class="fmt-row">
+        <button class="fmt-btn active" id="btnBrush" onclick="setTool('brush')" title="画笔">✎</button>
+        <button class="fmt-btn" id="btnEraser" onclick="setTool('eraser')" title="橡皮">⌫</button>
+        <button class="fmt-btn" onclick="undoMask()" title="撤销">↺</button>
+        <span class="fmt-sep"></span>
+        <button class="btn btn-soft btn-xs" onclick="clearMask()" data-i18n="mask.clear">清除遮罩</button>
+      </div>
+      <button class="btn btn-accent full-width mt-sm" id="btnMaskApply" onclick="applyMaskRegion()" data-i18n="mask.apply_region">确认为替换区域</button>
+    </section>
+
+    <!-- Batch panel -->
+    <section id="panelBatch" class="ws-subpanel hidden">
+      <div class="panel-title">
+        <svg class="ic"><use href="#i-layers"/></svg><span data-i18n="batch.title">批量文字替换</span>
+      </div>
+      <p class="hint" data-i18n-html="batch.hint_html">
+        自动处理文件夹中的<strong>所有图片</strong>——识别文字、擦除文字，并按原字体和原位置重新渲染替换文字。
+      </p>
+      <div class="field">
+        <label data-i18n="batch.folder">源文件夹</label>
+        <div class="folder-input-row">
+          <input type="text" id="batchFolder" value="" placeholder="~/Desktop">
+          <button class="btn btn-soft btn-sm" onclick="batchScanFolder()" data-i18n="batch.scan">扫描</button>
         </div>
-        <div class="ws-bottombar-right">
-          <span id="imageInfo" class="ws-img-info hidden"></span>
-          <button class="pill-btn" onclick="zoom(-0.1)" data-i18n-title="zoom.out" title="缩小">−</button>
-          <span id="zoomLabel">100%</span>
-          <button class="pill-btn" onclick="zoom(+0.1)" data-i18n-title="zoom.in" title="放大">+</button>
-          <button class="pill-btn" onclick="zoomFit()" data-i18n-title="zoom.fit" title="适应窗口">⊡</button>
+      </div>
+      <div id="batchScanResult" class="batch-scan-list hidden"></div>
+      <div class="field">
+        <label><span data-i18n="batch.repl">替换文字</span> <span class="hint-chip" data-i18n="batch.repl_chip">应用到所有识别到的文字</span></label>
+        <textarea id="batchReplaceText" rows="2"
+          data-i18n-placeholder="batch.repl_ph" placeholder="输入要填入每个识别区域的文字…"></textarea>
+      </div>
+      <div id="batchRegionOverrides" class="batch-region-overrides hidden">
+        <div class="field-label-row">
+          <label><span data-i18n="batch.per_region">按区域单独设置</span> <span class="hint-chip" data-i18n="batch.optional">可选</span></label>
+          <button class="btn btn-sm" id="btnToggleOverrides" onclick="toggleRegionOverrides()" data-i18n="batch.hide">隐藏</button>
         </div>
+        <div id="batchOverridesList"></div>
+      </div>
+      <div class="two-col mt-sm">
+        <div class="field">
+          <label><span data-i18n="batch.font_size_ov">字号覆盖</span> <span class="hint-chip" data-i18n="batch.px_optional">px，可选</span></label>
+          <input type="number" id="batchFontSize" data-i18n-placeholder="batch.auto" placeholder="自动" min="6" max="300">
+        </div>
+        <div class="field">
+          <label><span data-i18n="batch.color_ov">颜色覆盖</span> <span class="hint-chip" data-i18n="batch.optional">可选</span></label>
+          <input type="color" id="batchColor" value="#000000">
+          <label class="checkbox-label" style="margin-top:4px">
+            <input type="checkbox" id="batchColorAuto" checked onchange="toggleBatchColorAuto(this.checked)">
+            <span data-i18n="batch.auto_detect">自动识别</span>
+          </label>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="field">
+          <label data-i18n="batch.model">修复模型</label>
+          <select id="batchModel">
+            <option value="lama" data-i18n="model.lama_short">LaMa（推荐）</option>
+            <option value="mat">MAT</option>
+            <option value="zits">ZITS</option>
+          </select>
+        </div>
+        <div class="field">
+          <label><span data-i18n="batch.prompt">修复提示词</span> <span class="hint-chip" data-i18n="batch.optional">可选</span></label>
+          <input type="text" id="batchPrompt" data-i18n-placeholder="batch.prompt_ph" placeholder="无缝背景…">
+        </div>
+      </div>
+      <div id="batchProgress" class="progress-wrap hidden">
+        <div class="progress-bar"><div id="batchProgressFill" class="progress-fill"></div></div>
+        <span id="batchProgressLabel" data-i18n="batch.processing">处理中…</span>
+      </div>
+      <button class="btn btn-accent full-width mt-sm" id="btnRunBatch" onclick="runBatch()" data-i18n="batch.run">
+        开始批量替换
+      </button>
+      <div id="batchResults" class="batch-results hidden"></div>
+      <div class="field mt-sm">
+        <button class="btn btn-soft full-width" onclick="viewBatchLog()" data-i18n="batch.view_log">
+          查看日志
+        </button>
+        <div id="batchLogView" class="batch-log hidden"></div>
       </div>
     </section>
 
-    <!-- Right: properties panel -->
-    <aside class="ws-right" id="wsProps">
-      <div class="ws-pane-head">
-        <span data-i18n="prop.title">属性</span>
-        <span id="propMode" class="prop-mode"></span>
+    <!-- Find & Replace panel -->
+    <section id="panelFindReplace" class="ws-subpanel hidden">
+      <div class="panel-title">
+        <svg class="ic"><use href="#i-replace"/></svg><span data-i18n="fr.title">查找并替换文字</span>
       </div>
-
-      <!-- Nothing selected -->
-      <div id="propEmpty" class="prop-empty">
-        <p data-i18n="prop.hint">点击画布中的文字、识别列表中的条目，或使用 ＋ 文本框，即可在此编辑样式。</p>
-        <button class="btn btn-soft full-width mt-sm" id="btnAddTextBox" onclick="startAddTextBox()" data-i18n="ws.add_textbox">＋ 文本框</button>
+      <p class="hint" data-i18n="fr.hint">
+        上传图片，输入要查找的文字和替换后的文字。AI 会自动定位文字，无需涂抹遮罩。
+      </p>
+      <div id="frDropZone" class="fr-drop-zone">
+        <div class="drop-content">
+          <div class="drop-icon"><svg class="ic"><use href="#i-upload"/></svg></div>
+          <p data-i18n="drop.drag">将图片拖到此处</p>
+          <p class="drop-sub" data-i18n="drop.or">或</p>
+          <label class="btn btn-accent btn-inline" for="frFileInput" data-i18n="drop.choose">选择图片</label>
+          <input type="file" id="frFileInput" accept="image/*" style="display:none">
+          <p class="drop-hint" data-i18n="fr.drop_hint">PNG · JPG · WEBP · BMP · TIFF</p>
+        </div>
       </div>
-
-      <!-- Property editor -->
-      <div id="propEditor" class="prop-editor hidden">
-
-        <div class="prop-block">
-          <label class="prop-label" data-i18n="prop.original">原文字</label>
-          <div id="propOriginal" class="prop-original">—</div>
-          <label class="prop-label mt-sm" data-i18n="prop.replacement">替换文字</label>
-          <textarea id="propText" rows="2" data-i18n-placeholder="prop.replacement_ph"
-                    placeholder="输入要替换成的文字…" oninput="onPropInput('text', this.value)"></textarea>
-          <div class="two-col mt-sm">
-            <div class="field">
-              <label data-i18n="ws.model">修复模型</label>
-              <select id="propModel" onchange="saveModelPref()">
-                <option value="lama" data-i18n="model.lama_short">LaMa（推荐）</option>
-                <option value="mat">MAT</option>
-                <option value="zits">ZITS</option>
-                <option value="sd-inpainting" data-i18n="model.sd">SD Inpainting — Stable Diffusion 重绘</option>
-                <option value="v1-5-pruned-emaonly.safetensors" id="modelSdLocal" data-i18n="model.sd_local" hidden>SD 1.5（本地模型）</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>&nbsp;</label>
-              <label class="checkbox-label">
-                <input type="checkbox" id="chkAutoFit" checked onchange="onAutoFitChange()">
-                <span data-i18n="ws.auto_fit">自动适配位置与字号</span>
-              </label>
-            </div>
-          </div>
-          <button class="btn btn-primary full-width" id="btnApplyReplace" onclick="applyReplace()"
-                  data-i18n="ws.apply">✓ 应用替换</button>
+      <div id="frPreviewWrap" class="fr-preview-wrap hidden">
+        <div class="fr-preview-header">
+          <span id="frFileName" class="fr-filename"></span>
+          <button class="btn btn-sm" onclick="frReset()" data-i18n="fr.change">更换图片</button>
         </div>
-
-        <div class="prop-block">
-          <div class="prop-row">
-            <span class="prop-label" data-i18n="prop.font">字体</span>
-            <span id="probMatchesLabel" class="prop-label-right" data-i18n="prop.matches">相似字体</span>
-          </div>
-          <div id="propMatches" class="prop-matches"></div>
-          <input type="text" id="fontSearch" class="font-search" data-i18n-placeholder="prop.font_search"
-                 placeholder="搜索字体…" oninput="filterFontOptions()">
-          <select id="fontFamily" size="5" class="font-select" onchange="onPropInput('font_family', this.value)"></select>
+        <img id="frPreview" class="fr-preview-img" data-i18n-alt="fr.preview_alt" alt="预览">
+      </div>
+      <div class="field mt-sm">
+        <label data-i18n="fr.pairs">查找 → 替换 对照</label>
+        <div id="frPairList" class="fr-pair-list"></div>
+        <button class="btn btn-sm mt-sm" onclick="frAddPair()" data-i18n="fr.add_pair">添加一组</button>
+      </div>
+      <div class="two-col mt-sm">
+        <div class="field">
+          <label data-i18n="fr.model">修复模型</label>
+          <select id="frModel">
+            <option value="mat" data-i18n="model.mat_doc">MAT — 文档（默认）</option>
+            <option value="lama" data-i18n="model.lama_fast">LaMa — 快速且自然</option>
+            <option value="zits" data-i18n="model.zits">ZITS — 精细细节</option>
+          </select>
         </div>
-
-        <div class="prop-block">
-          <span class="prop-label" data-i18n="prop.color">颜色</span>
-          <div class="prop-inline">
-            <input type="color" id="propColor" oninput="onPropInput('color', this.value)">
-            <span id="propColorHex" class="prop-mono">#000000</span>
-          </div>
+        <div class="field">
+          <label><span data-i18n="fr.font">指定字体</span> <span class="hint-chip" data-i18n="batch.optional">可选</span></label>
+          <input type="text" id="frFont" data-i18n-placeholder="fr.font_ph" placeholder="例如 Arial">
         </div>
-
-        <div class="prop-block">
-          <div class="prop-slider-row">
-            <span class="prop-label" data-i18n="prop.size">字号</span>
-            <span id="propFontSizeVal" class="prop-mono">48px</span>
-          </div>
-          <input type="range" id="propFontSize" min="6" max="400" value="48"
-                 oninput="onPropInput('font_size', +this.value)">
+      </div>
+      <div class="field">
+        <label class="checkbox-label">
+          <input type="checkbox" id="frAutoRotate" checked>
+          <span data-i18n="fr.autorotate">自动校正旋转 / 倾斜的图片</span>
+        </label>
+      </div>
+      <button class="btn btn-accent full-width mt-sm" id="btnRunFR" onclick="runFindReplace()" data-i18n="fr.run">
+        开始查找替换
+      </button>
+      <div id="frResult" class="fr-result hidden">
+        <div class="fr-result-header">
+          <span class="fr-result-title" data-i18n="fr.result_title">处理结果</span>
         </div>
+        <img id="frResultImg" class="fr-result-img" data-i18n-alt="fr.result_alt" alt="结果">
+        <div id="frSummary" class="fr-summary"></div>
+        <a id="frDownloadBtn" class="btn btn-accent full-width mt-sm"
+           download="word_replaced.png" target="_blank" data-i18n="fr.download">
+          下载结果
+        </a>
+        <button class="btn btn-soft full-width mt-sm" onclick="frStartOver()" data-i18n="fr.again">
+          换一张图片继续替换
+        </button>
+      </div>
+    </section>
+  </aside>
 
-        <div class="prop-block">
-          <div class="prop-row">
-            <span class="prop-label" data-i18n="prop.weight">粗细</span>
-            <span id="propWeightVal" class="prop-mono">400</span>
-          </div>
-          <div class="weight-row" id="weightRow">
-            <button class="seg-mini" data-w="300" onclick="setWeight(300)" data-i18n="prop.weight.thin">细</button>
-            <button class="seg-mini" data-w="400" onclick="setWeight(400)" data-i18n="prop.weight.regular">常规</button>
-            <button class="seg-mini" data-w="600" onclick="setWeight(600)" data-i18n="prop.weight.medium">中等</button>
-            <button class="seg-mini" data-w="700" onclick="setWeight(700)" data-i18n="prop.weight.bold">粗</button>
-            <button class="seg-mini" data-w="900" onclick="setWeight(900)" data-i18n="prop.weight.black">特粗</button>
-          </div>
+  <!-- Center: canvas stage -->
+  <section class="ws-center" id="canvasWrapper">
+    <div class="ruler" aria-hidden="true"></div>
+
+    <!-- Empty state / drop zone -->
+    <div id="dropZone" class="ws-dropzone">
+      <div class="drop-stage">
+        <div class="drop-tile"><svg class="ic"><use href="#i-image"/></svg></div>
+        <h2 data-i18n="drop.title">拖入图片，开始改字</h2>
+        <p class="sub" data-i18n="drop.sub">支持 PNG、JPG、WEBP、BMP、TIFF · 单张最大 50 MB</p>
+        <label class="drop-cta" for="fileInput">
+          <svg class="ic"><use href="#i-folder"/></svg><span data-i18n="drop.choose">选择图片</span>
+        </label>
+        <div class="drop-feats">
+          <span><svg class="ic"><use href="#i-check"/></svg><span data-i18n="drop.feat1">自动识别文字</span></span>
+          <span><svg class="ic"><use href="#i-check"/></svg><span data-i18n="drop.feat2">还原原字体样式</span></span>
+          <span><svg class="ic"><use href="#i-check"/></svg><span data-i18n="drop.feat3">本地修复引擎</span></span>
         </div>
+      </div>
+    </div>
 
-        <div class="prop-block">
-          <div class="prop-slider-row">
-            <span class="prop-label" data-i18n="prop.spacing">字距</span>
-            <span id="propSpacingVal" class="prop-mono">0px</span>
-          </div>
-          <input type="range" id="propSpacing" min="-20" max="60" value="0"
-                 oninput="onPropInput('letter_spacing', +this.value)">
+    <!-- Canvas stack -->
+    <div id="canvasStack" class="canvas-stack hidden">
+      <canvas id="cvBase"></canvas>
+      <canvas id="cvMask" class="cv-overlay"></canvas>
+      <canvas id="cvText" class="cv-overlay hidden"></canvas>
+      <div id="textCursor" class="text-cursor hidden">+</div>
+    </div>
+
+    <!-- Bottom floating bar -->
+    <div id="zoomControls" class="ws-bottombar hidden">
+      <div class="seg" id="viewSwitch">
+        <button class="seg-btn view-btn active" id="btnViewResult" onclick="setViewMode('result')"
+                data-i18n-title="ws.view_result_tip"
+                title="查看替换后的整体效果" aria-pressed="true">
+          <svg class="ic"><use href="#i-eye"/></svg><span data-i18n="ws.view_result">替换效果</span>
+        </button>
+        <button class="seg-btn view-btn" id="btnViewOriginal" onclick="setViewMode('original')"
+                data-i18n-title="ws.view_original_tip"
+                title="查看替换前的原图文字（替换文字叠加显示在原文字上方）" aria-pressed="false">
+          <svg class="ic"><use href="#i-image"/></svg><span data-i18n="ws.view_original">原文字</span>
+        </button>
+      </div>
+      <div class="zoom-wrap">
+        <span id="imageInfo" class="px-info hidden"></span>
+        <div class="zoom">
+          <button onclick="zoom(-0.1)" data-i18n-title="zoom.out" title="缩小"><svg class="ic"><use href="#i-minus"/></svg></button>
+          <span id="zoomLabel" class="pct">100%</span>
+          <button onclick="zoom(+0.1)" data-i18n-title="zoom.in" title="放大"><svg class="ic"><use href="#i-plus"/></svg></button>
+          <span class="sep"></span>
+          <button onclick="zoomFit()" data-i18n-title="zoom.fit" title="适应窗口"><svg class="ic"><use href="#i-fit"/></svg></button>
         </div>
+      </div>
+    </div>
+  </section>
 
-        <div class="prop-block">
-          <div class="prop-slider-row">
-            <span class="prop-label" data-i18n="prop.line_height">行高</span>
-            <span id="propLineHeightVal" class="prop-mono">1.2</span>
-          </div>
-          <input type="range" id="propLineHeight" min="0.8" max="3" step="0.05" value="1.2"
-                 oninput="onPropInput('line_height', +this.value)">
+  <!-- Right: properties panel -->
+  <aside class="ws-right" id="wsProps">
+
+    <!-- Nothing selected -->
+    <div id="propEmpty" class="prop-empty">
+      <div class="empty-card">
+        <p data-i18n="prop.hint_short">点击图中文字进行编辑</p>
+        <button class="pill-add" id="btnAddTextBox" onclick="startAddTextBox()">
+          <svg class="ic"><use href="#i-plus"/></svg><span data-i18n="ws.add_textbox_short">文本框</span>
+        </button>
+      </div>
+      <div class="guide">
+        <h5 data-i18n="guide.title">使用步骤</h5>
+        <div class="step">
+          <span class="n">1</span>
+          <div><h6 data-i18n="guide.s1.t">打开图片</h6><p data-i18n="guide.s1.d">自动识别图中文字，生成可编辑的文字区域</p></div>
         </div>
-
-        <div class="prop-block">
-          <div class="prop-slider-row">
-            <span class="prop-label" data-i18n="prop.opacity">透明度</span>
-            <span id="propOpacityVal" class="prop-mono">100%</span>
-          </div>
-          <input type="range" id="propOpacity" min="10" max="100" value="100"
-                 oninput="onPropInput('opacity', +this.value / 100)">
+        <div class="step">
+          <span class="n">2</span>
+          <div><h6 data-i18n="guide.s2.t">选中文字</h6><p data-i18n="guide.s2.d">点击画布中的文字框，或左侧列表里的任意一条</p></div>
         </div>
-
-        <div class="prop-block">
-          <span class="prop-label" data-i18n="prop.format">格式</span>
-          <div class="fmt-row">
-            <button class="fmt-btn" id="fmtBold" onclick="toggleFmt('bold')" data-i18n-title="prop.bold" title="B">B</button>
-            <button class="fmt-btn italic" id="fmtItalic" onclick="toggleFmt('italic')" data-i18n-title="prop.italic" title="I">I</button>
-            <button class="fmt-btn underline" id="fmtUnderline" onclick="toggleFmt('underline')" data-i18n-title="prop.underline" title="U">U</button>
-            <button class="fmt-btn strike" id="fmtStrike" onclick="toggleFmt('strikethrough')" data-i18n-title="prop.strikethrough" title="S">S</button>
-            <span class="fmt-sep"></span>
-            <button class="fmt-btn" id="fmtAlignL" onclick="setAlign('left')" data-i18n-title="prop.align_left" title="左对齐">⬅</button>
-            <button class="fmt-btn" id="fmtAlignC" onclick="setAlign('center')" data-i18n-title="prop.align_center" title="居中">⬛</button>
-            <button class="fmt-btn" id="fmtAlignR" onclick="setAlign('right')" data-i18n-title="prop.align_right" title="右对齐">➡</button>
-          </div>
+        <div class="step">
+          <span class="n">3</span>
+          <div><h6 data-i18n="guide.s3.t">替换并应用</h6><p data-i18n="guide.s3.d">输入新文字，挑选相似字体与样式，点击「应用替换」</p></div>
         </div>
+        <div class="tip" data-i18n="guide.tip">替换只会改写选中的文字区域，周围的表格线与纸张纹理保持不变。</div>
+      </div>
+    </div>
 
-        <div class="prop-block">
-          <div class="prop-slider-row">
-            <span class="prop-label" data-i18n="prop.rotation">旋转</span>
-            <span id="propRotationVal" class="prop-mono">0°</span>
-          </div>
-          <input type="range" id="propRotation" min="-45" max="45" value="0"
-                 oninput="onPropInput('rotation', +this.value)">
+    <!-- Property editor -->
+    <div id="propEditor" class="prop-editor hidden">
+
+      <!-- Replace card -->
+      <div class="replace-card">
+        <div class="orig-row">
+          <span class="orig-label" data-i18n="prop.original">原文字</span>
+          <span id="propOriginal" class="orig-value">—</span>
+          <span id="propMode" class="prop-mode"></span>
+          <button class="link-btn" onclick="redetectSelected()" data-i18n-title="prop.reapply_tip" title="重新识别该区域的字体与样式">
+            <svg class="ic"><use href="#i-refresh"/></svg><span data-i18n="ws.redetect">重新识别</span>
+          </button>
         </div>
-
-        <div class="prop-block">
-          <div class="prop-row">
-            <span class="prop-label" data-i18n="prop.stroke">描边</span>
-          </div>
-          <div class="two-col">
-            <input type="range" id="propStrokeWidth" min="0" max="20" value="0"
-                   oninput="onPropInput('stroke_width', +this.value)">
-            <input type="color" id="propStrokeColor" value="#ffffff"
-                   oninput="onPropInput('stroke_color', this.value)">
-          </div>
-        </div>
-
-        <div class="prop-block">
-          <label class="checkbox-label">
-            <input type="checkbox" id="propShadowEnabled" onchange="onPropInput('shadow_enabled', this.checked)">
-            <span data-i18n="prop.shadow">阴影</span>
+        <textarea id="propText" class="rep-input" rows="2" data-i18n-placeholder="prop.replacement_ph"
+                  placeholder="输入要替换成的文字…" oninput="onPropInput('text', this.value)"></textarea>
+        <div class="rep-meta">
+          <span class="field-inline"><span data-i18n="ws.model">修复模型</span>
+            <select id="propModel" class="select-pill" onchange="saveModelPref()">
+              <option value="lama" data-i18n="model.lama_short">LaMa（推荐）</option>
+              <option value="mat">MAT</option>
+              <option value="zits">ZITS</option>
+              <option value="sd-inpainting" data-i18n="model.sd">SD Inpainting — Stable Diffusion 重绘</option>
+              <option value="v1-5-pruned-emaonly.safetensors" id="modelSdLocal" data-i18n="model.sd_local" hidden>SD 1.5（本地模型）</option>
+            </select>
+          </span>
+          <label class="switch" data-i18n-title="ws.auto_fit_tip" title="自动匹配原文字的位置与字号">
+            <input type="checkbox" id="chkAutoFit" checked onchange="onAutoFitChange()"><i></i>
+            <span data-i18n="ws.auto_fit">自动适配</span>
           </label>
-          <div id="propShadowOpts" class="prop-shadow-opts hidden">
-            <div class="two-col">
-              <div class="field"><label data-i18n="prop.shadow_x">X 偏移</label><input type="number" id="propShadowX" value="2" oninput="onPropInput('shadow_x', +this.value)"></div>
-              <div class="field"><label data-i18n="prop.shadow_y">Y 偏移</label><input type="number" id="propShadowY" value="2" oninput="onPropInput('shadow_y', +this.value)"></div>
-            </div>
-            <div class="two-col">
-              <div class="field"><label data-i18n="prop.shadow_blur">模糊</label><input type="number" id="propShadowBlur" value="2" min="0" max="30" oninput="onPropInput('shadow_blur', +this.value)"></div>
-              <div class="field"><label data-i18n="prop.shadow_color">阴影颜色</label><input type="color" id="propShadowColor" value="#000000" oninput="onPropInput('shadow_color', this.value)"></div>
-            </div>
-          </div>
         </div>
-
-        <div class="prop-block">
-          <span class="prop-label" data-i18n="prop.position">位置</span>
-          <div class="two-col">
-            <div class="field"><label>X</label><input type="number" id="propX" oninput="onPropInput('x', +this.value)"></div>
-            <div class="field"><label>Y</label><input type="number" id="propY" oninput="onPropInput('y', +this.value)"></div>
-          </div>
-        </div>
-
-        <div class="prop-block" id="propStateBlock">
-          <span class="prop-label" data-i18n="prop.state">识别到的字体状态</span>
-          <div id="propStateChips" class="prop-state-chips"></div>
-          <button class="btn btn-soft btn-xs mt-sm" onclick="redetectSelected()" data-i18n="prop.reapply">↺ 重新识别样式</button>
-        </div>
+        <button class="btn btn-accent" id="btnApplyReplace" onclick="applyReplace()">
+          <svg class="ic"><use href="#i-check"/></svg><span id="btnApplyLabel" data-i18n="ws.apply">应用替换</span>
+        </button>
       </div>
-    </aside>
-  </main>
 
-  <!-- Hidden legacy inputs used by older helper functions -->
-  <div class="hidden-legacy">
-    <input type="file" id="fileInput2" accept="image/*" style="display:none">
-  </div>
+      <!-- Font -->
+      <section class="prop-section">
+        <div class="sec-head">
+          <span class="sec-title" data-i18n="prop.font">字体</span>
+          <button class="link-btn" onclick="redetectSelected()">
+            <svg class="ic"><use href="#i-refresh"/></svg><span data-i18n="prop.redetect_font">识别字体</span>
+          </button>
+        </div>
+        <div id="propMatches" class="prop-matches"></div>
+        <div class="font-search">
+          <svg class="ic"><use href="#i-search"/></svg>
+          <input type="text" id="fontSearch" data-i18n-placeholder="prop.font_search"
+                 placeholder="搜索更多字体…" oninput="filterFontOptions()">
+        </div>
+        <select id="fontFamily" size="4" class="font-select" onchange="onPropInput('font_family', this.value)"></select>
+      </section>
 
-  <!-- ── Toast notification ─────────────────────────────── -->
-  <div id="toast" class="toast hidden"></div>
+      <!-- Style -->
+      <section class="prop-section">
+        <div class="sec-head"><span class="sec-title" data-i18n="prop.style">样式</span></div>
 
-  <!-- ── Loading overlay ────────────────────────────────── -->
-  <div id="loadingOverlay" class="loading-overlay hidden">
-    <div class="spinner"></div>
-    <div id="loadingMsg" class="loading-msg" data-i18n="loading.default">处理中…</div>
-  </div>
+        <div class="srow">
+          <span class="lbl" data-i18n="prop.color">颜色</span>
+          <div class="color-ctl">
+            <label class="swatch" id="propColorSwatch"><input type="color" id="propColor" value="#000000" oninput="onPropInput('color', this.value)"></label>
+            <span id="propColorHex" class="hexbox">#000000</span>
+          </div>
+        </div>
 
-  <script src="/static/js/i18n.js"></script>
-  <script src="/static/js/editor.js"></script>
-  <script src="/static/js/workspace.js"></script>
+        <div class="srow">
+          <span class="lbl" data-i18n="prop.size">大小</span>
+          <div class="ctl"><input class="rng" type="range" id="propFontSize" min="6" max="400" value="48" oninput="onPropInput('font_size', +this.value)"></div>
+          <span id="propFontSizeVal" class="val">48px</span>
+        </div>
+
+        <div class="srow">
+          <span class="lbl" data-i18n="prop.weight">粗细</span>
+          <div class="ctl"><input class="rng" type="range" id="propWeight" min="300" max="900" step="100" value="400" oninput="setWeight(+this.value)"></div>
+          <span id="propWeightVal" class="val">400</span>
+        </div>
+
+        <div class="srow">
+          <span class="lbl" data-i18n="prop.stroke">描边</span>
+          <div class="ctl ctl-stroke">
+            <input class="rng" type="range" id="propStrokeWidth" min="0" max="20" value="0" oninput="onPropInput('stroke_width', +this.value)">
+            <label class="mini-swatch" id="propStrokeSwatch" data-i18n-title="prop.stroke_color" title="描边颜色"><input type="color" id="propStrokeColor" value="#ffffff" oninput="onPropInput('stroke_color', this.value)"></label>
+          </div>
+          <span id="propStrokeVal" class="val">0px</span>
+        </div>
+
+        <div class="srow">
+          <span class="lbl" data-i18n="prop.spacing">字距</span>
+          <div class="ctl"><input class="rng" type="range" id="propSpacing" min="-20" max="60" value="0" oninput="onPropInput('letter_spacing', +this.value)"></div>
+          <span id="propSpacingVal" class="val">0px</span>
+        </div>
+
+        <div class="srow">
+          <span class="lbl" data-i18n="prop.opacity">透明度</span>
+          <div class="ctl"><input class="rng" type="range" id="propOpacity" min="10" max="100" value="100" oninput="onPropInput('opacity', +this.value / 100)"></div>
+          <span id="propOpacityVal" class="val">100%</span>
+        </div>
+      </section>
+
+      <!-- Format -->
+      <section class="prop-section">
+        <div class="sec-head"><span class="sec-title" data-i18n="prop.format">格式</span></div>
+        <div class="fmt-row">
+          <button class="fmt-btn b" id="fmtBold" onclick="toggleFmt('bold')" data-i18n-title="prop.bold" title="粗体">B</button>
+          <button class="fmt-btn i" id="fmtItalic" onclick="toggleFmt('italic')" data-i18n-title="prop.italic" title="斜体">I</button>
+          <button class="fmt-btn u" id="fmtUnderline" onclick="toggleFmt('underline')" data-i18n-title="prop.underline" title="下划线">U</button>
+          <button class="fmt-btn s" id="fmtStrike" onclick="toggleFmt('strikethrough')" data-i18n-title="prop.strikethrough" title="删除线">S</button>
+          <span class="fmt-sep"></span>
+          <button class="fmt-btn" id="fmtAlignL" onclick="setAlign('left')" data-i18n-title="prop.align_left" title="左对齐"><svg class="ic"><use href="#i-al-left"/></svg></button>
+          <button class="fmt-btn" id="fmtAlignC" onclick="setAlign('center')" data-i18n-title="prop.align_center" title="居中"><svg class="ic"><use href="#i-al-center"/></svg></button>
+          <button class="fmt-btn" id="fmtAlignR" onclick="setAlign('right')" data-i18n-title="prop.align_right" title="右对齐"><svg class="ic"><use href="#i-al-right"/></svg></button>
+        </div>
+        <div class="srow tight">
+          <span class="lbl" data-i18n="prop.line_height">行高</span>
+          <div class="ctl"><input class="rng" type="range" id="propLineHeight" min="0.8" max="3" step="0.05" value="1.2" oninput="onPropInput('line_height', +this.value)"></div>
+          <span id="propLineHeightVal" class="val">1.20</span>
+        </div>
+      </section>
+
+      <!-- Position -->
+      <section class="prop-section">
+        <div class="sec-head"><span class="sec-title" data-i18n="prop.position">位置</span></div>
+        <div class="pos-row">
+          <label class="pos-field"><span class="k">X</span><input type="number" id="propX" oninput="onPropInput('x', +this.value)"></label>
+          <label class="pos-field"><span class="k">Y</span><input type="number" id="propY" oninput="onPropInput('y', +this.value)"></label>
+          <label class="pos-field pos-rot"><span class="k" data-i18n="prop.rotation">旋转</span><input type="number" id="propRotation" min="-45" max="45" step="1" value="0" oninput="onPropInput('rotation', +this.value)"><span class="unit">°</span></label>
+        </div>
+      </section>
+
+      <!-- Shadow -->
+      <section class="prop-section">
+        <div class="sec-head">
+          <span class="sec-title" data-i18n="prop.shadow">阴影</span>
+          <label class="switch switch-only">
+            <input type="checkbox" id="propShadowEnabled" onchange="onPropInput('shadow_enabled', this.checked)"><i></i>
+          </label>
+        </div>
+        <div id="propShadowOpts" class="prop-shadow-opts hidden">
+          <div class="srow">
+            <span class="lbl" data-i18n="prop.shadow_x">X 偏移</span>
+            <div class="ctl"><input class="num-input" type="number" id="propShadowX" value="2" oninput="onPropInput('shadow_x', +this.value)"></div>
+            <span class="lbl" data-i18n="prop.shadow_y">Y 偏移</span>
+            <div class="ctl"><input class="num-input" type="number" id="propShadowY" value="2" oninput="onPropInput('shadow_y', +this.value)"></div>
+          </div>
+          <div class="srow">
+            <span class="lbl" data-i18n="prop.shadow_blur">模糊</span>
+            <div class="ctl"><input class="num-input" type="number" id="propShadowBlur" value="2" min="0" max="30" oninput="onPropInput('shadow_blur', +this.value)"></div>
+            <span class="lbl" data-i18n="prop.shadow_color">颜色</span>
+            <div class="ctl"><label class="mini-swatch" id="propShadowSwatch"><input type="color" id="propShadowColor" value="#000000" oninput="onPropInput('shadow_color', this.value)"></label></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Recognized state -->
+      <section class="prop-section" id="propStateBlock">
+        <div class="sec-head"><span class="sec-title" data-i18n="prop.state">识别状态</span></div>
+        <div id="propStateChips" class="prop-state-chips"></div>
+        <button class="link-btn mt-xs" onclick="redetectSelected()">
+          <svg class="ic"><use href="#i-refresh"/></svg><span data-i18n="prop.reapply">重新识别样式</span>
+        </button>
+      </section>
+    </div>
+  </aside>
+</main>
+
+<!-- Hidden legacy inputs used by older helper functions -->
+<div class="hidden-legacy">
+  <input type="file" id="fileInput2" accept="image/*" style="display:none">
+</div>
+
+<!-- ── Toast notification ─────────────────────────────── -->
+<div id="toast" class="toast hidden"></div>
+
+<!-- ── Loading overlay ────────────────────────────────── -->
+<div id="loadingOverlay" class="loading-overlay hidden">
+  <div class="spinner"></div>
+  <div id="loadingMsg" class="loading-msg" data-i18n="loading.default">处理中…</div>
+</div>
+
+<script src="/static/js/i18n.js"></script>
+<script src="/static/js/editor.js"></script>
+<script src="/static/js/workspace.js"></script>
 </body>
 </html>

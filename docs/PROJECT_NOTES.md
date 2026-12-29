@@ -1,7 +1,7 @@
 # 图片文字编辑器 — 项目全量操作记录（会话交接文档）
 
 > 目的：任何一个新会话读完这份文档，就能知道这个项目从哪来、本机怎么跑、已经改过什么、还剩什么待办、以及关键的设计取舍。
-> 最后更新：2026-12-28（GMT+8，第七轮：字体识别改为 CJK 宋体/明朝体候选 + 「相似字体」预览卡片）
+> 最后更新：2026-12-29（GMT+8，第九轮：按效果图改造真实页面 index.html / style.css / workspace.js / i18n.js，后端与 editor.js 未改）
 > 仓库：`git@github.com:hosten1/image-text-editor.git`（`origin`，个人 fork）；原作者仓库为 `upstream` = `https://github.com/nikhilcherry/image-text-editor.git`
 
 ---
@@ -17,7 +17,7 @@
 | 修复引擎 | 默认 LaMa（CPU，约 3 秒/图）；本地 SD 1.5（MPS，约 40 秒/图，`IOPAINT_MODEL=sd-local ./run.sh`） |
 | OCR | 本地 RapidOCR（离线、不需要 key、约 0.1 秒/图）；Tesseract / Groq / Gemini 仅作可选回退 |
 | 界面 | 简体中文为默认，头部有“中文 / EN”实时切换，后端错误消息也双语 |
-| 测试 | `source venv_app/bin/activate && python -m pytest -q` → 66 passed（38 基线 + 28 新增 `tests/test_font_state.py`） |
+| 测试 | `PYTHONPATH=app venv_app/bin/python -m pytest -q` → 89 passed（+ 前端 `node tests/js/test_workspace_view_preview.js` 41 项视图回归） |
 | 本地 SD 模型 | 软链接 `models/iopaint_cache/stable_diffusion/v1-5-pruned-emaonly.safetensors` → `/Users/lym/Documents/luoyongmeng/works/stable-diffusion-webui/models/Stable-diffusion/v1-5-pruned-emaonly.safetensors` |
 | 最近提交 | 本轮：点选替换工作流 + 浅色三栏工作台 + 体检表测试用例驱动的字体状态/遮罩/渲染修复（见第 9 节）；之前：`3896bb1`（画面修复）← `fc12de1`（本地 OCR / 遮罩 / 字体匹配 / SD1.5）← `8aa5da3`（macOS 适配 + 汉化 + 语言切换） |
 
@@ -503,3 +503,61 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
   - `tests/test_font_preview_api.py`（3 项）：`/api/fonts/bundled` 列表与文件下载、`/api/font-preview` 返回 PNG 与缓存头、未知字体不 500。
 - 全量 `PYTHONPATH=app venv_app/bin/python -m pytest -q`：**89 passed**（基线 84 + 新增 5）。
 - 已知/后续：AppleMyungjo 是韩文明朝体（覆盖汉字/ASCII 等宽），在 `130/90mmHg`/`169cm` 上分数接近 Songti；如只想推荐简体中文宋体，可再加“仅简体中文覆盖”过滤或权重。截图里的“思源宋体/华文仿宋/冬青黑体”是云服务给出的相似字体候选，不是识别原文唯一字体；我们的列表同理，按 NCC 相似度排序、点击即应用。
+
+---
+
+## 15. 第八轮：参照 tugaigai 的高保真 UI 效果图（2026-12-29，仅设计）
+
+### 15.1 请求
+- 用户：“继续参照 https://tugaigai.com/editor/?id=wAFubGFEVk 设计显示效果和界面的布局，现在页面一股 demo 味道；最好先设计出 UI 效果图。”
+
+### 15.2 产出（均不在 `app/`，不影响现有功能与测试）
+- `docs/ui-mockup/index.html`：1440×900 高保真可交互效果图（单文件 + 本地资源），支持 `?state=empty`（空状态）与 `?view=original`（原文字对照），窗口变小时整幅画板等比缩放。
+- `docs/ui-mockup/mockup_editor.png`（编辑主界面）、`mockup_original.png`（原文字对照）、`mockup_empty.png`（空状态），均由 Edge 无头模式按 1440×900 导出。
+- `docs/ui-mockup/assets/form_health_check.png`（复制自 `tests/assets`，用作演示图）、`assets/ZenOldMincho-Regular.ttf`（复制自 `app/fonts`，用于第二张相似字体卡片）。
+- `docs/ui-mockup/DESIGN_NOTES.md`：版式尺寸、设计令牌、各区域要点、去 demo 味清单、与真实页面的 id/函数映射、待确认项。
+
+### 15.3 设计要点
+- 版式：顶栏 56 / 工具栏 72 / 列表 300 / 画布 728 / 属性 340；白底 + `#EEF0F3` 细线 + 画布 `#EDF0F3` 点阵；主色 `#E8557A` 只用于选中、主操作、滑块。
+- 去 emoji：全部改统一 1.7px 线性 SVG；顶栏 `IOPaint ● ComfyUI ●` 收成「● 修复引擎就绪」；下载为黑底主按钮。
+- 画布只显示选中识别框（玫红描边 + 4 角点 + 「已替换 ✓」小标签），选中区域用 `backdrop-filter: blur(7px)` 抹平原字再叠新字（宋体 12px `#3B4153`）；其余识别框 hover 才出现。
+- 右侧：顶部替换卡片（原文字 / 替换 textarea / 修复模型 + 自动适配 / 应用替换）→ 字体（相似字体预览卡 + 搜索）→ 样式（颜色/大小/粗细/描边/字距/透明度，行式布局）→ 格式（B/I/U/S + 对齐 + 行高）→ 位置（X/Y/旋转）→ 识别状态。
+- 空状态：画布居中图标块 + 「拖入图片，开始改字」+ 选择图片 + 3 条能力点；右侧提示卡 + 使用步骤 + 提示条。
+- 效果图默认数据：选中 `130/90mmHg → 110/50mmHg`，列表 36 条，滚动定位到选中行（上方保留 4 整行）；字号显示 15px（自动适配后预览约 12px）。
+
+### 15.4 下一步（待用户确认后实施）
+- 按 `DESIGN_NOTES.md` 第 7 节分三步改 `app/templates/index.html` / `app/static/css/style.css` / `app/static/js/workspace.js`：① 顶栏+工具栏+列表+空状态；② 画布选中框与底部胶囊；③ 右侧属性面板重排（保留现有 id 与事件，不改后端）。
+- 待确认：品牌名是否缩短；工具栏底部「快捷键/反馈」是否保留；粗细用滑块还是 5 段按钮；保存是否并入下载。
+
+---
+
+## 16. 第九轮：按效果图改造真实页面（2026-12-29）
+
+### 16.1 请求
+- 用户：“改造”——把第八轮 `docs/ui-mockup/` 的版式与视觉落到真实页面，保留现有元素 id、事件与后端 API。
+
+### 16.2 改动文件（4 个，后端 `app/app.py`、`editor.js` 未动）
+- `app/templates/index.html`（整体重写）：
+  - 内联 SVG sprite（`i-type/i-brush/i-replace/i-layers/i-refresh/i-search/i-plus/i-minus/i-fit/i-eye/i-image/i-download/i-folder/i-undo/i-save/i-check/i-chev/i-al-left|center|right/i-upload`），去掉全部 emoji。
+  - 顶栏：品牌（`.brand-mark` + `.logo`）、文件胶囊 `#topFilename`、引擎胶囊 `#statusBar.engine`（`#dotIopaint/#lblIopaint` 显示，ComfyUI 隐藏备用）、`#langSwitch`、`#btnUndo`、打开图片 `label[for=fileInput]`、`#btnSave`、黑底主按钮 `#btnDownload`（`onclick="saveAndDownload()"`）；会话相关按钮以 `.ws-edit-only` / `.ws-empty-only` + `body.has-session` 控制显隐。
+  - 左 rail `#wsRail` 仅 4 个工具（文字/涂抹/替换/批量，`data-tool`），列表 `#wsReplacePane`（标题 + `#wsTextCount` + `#btnDetect/#detectBtnLabel`，滚动区 `#wsListScroll`，底部 `#btnAddTextBox2`）；`#panelMask/#panelBatch/#panelFindReplace` 子面板保留全部原 id。
+  - 画布 `#canvasWrapper`：点阵背景、`.ruler`、`#dropZone` 新空态（`drop.title/sub/feat1-3`）、`#canvasStack` 三 canvas + `#textCursor`、底部 `#zoomControls`（`#viewSwitch.seg` 内 `#btnViewResult/#btnViewOriginal`，`.zoom` 内 `#imageInfo/#zoomLabel`）。
+  - 右面板 `#wsProps`：`#propEmpty`（提示卡 + `#btnAddTextBox` + 三步引导）；`#propEditor` 重排为 替换卡片（`#propOriginal/#propMode/#propText/#propModel/#chkAutoFit/#btnApplyReplace` 含 `#btnApplyLabel`）→ 字体（`#propMatches` 卡片网格 + `#fontSearch` + `#fontFamily`）→ 样式（色块+hex、大小/粗细/描边/字距/透明度行式滑块 `#propFontSize/#propWeight/#propStrokeWidth/#propSpacing/#propOpacity` + `#propWeightVal` 等）→ 格式（`#fmtBold/Italic/Underline/Strike`、`#fmtAlignL/C/R`、`#propLineHeight`）→ 位置（`#propX/Y/Rotation`）→ 阴影（`#propShadowEnabled` + `#propShadowX/Y/Blur/Color` + 色块）→ 识别状态（`#propStateChips`）。末尾保留 `#fileInput2/#toast/#loadingOverlay/#loadingMsg`。
+- `app/static/css/style.css`（整体重写，约 600 行）：新令牌（`--ink #181818`、`--line #eef0f3`、`--accent #e8557a` 等）、顶栏 56 / rail 72 / 列表 300 / 画布自适应 / 右面板 340；`.txt-item` 两行结构（原文 + `字体 · 字号` 元信息 + 右侧状态，选中 `inset 3px 0 0 var(--accent)`）；画布点阵 `::before` 提亮 + canvas 投影；识别框 `.bbox-overlay` 默认透明、hover 显示 `.bbox-label`，`.selected` 显示 `.bbox-tag` 与四角 `.bbox-handle`；底部 `.seg` + `.zoom` 胶囊；右面板 `.replace-card/.rep-input/.select-pill/.switch/.prop-matches/.match-card.active/.srow/.rng/.fmt-btn/.pos-field/.state-chip` 等；响应式断点 1280/1080/900。
+- `app/static/js/workspace.js`：
+  - 新增 `_listMeta(rg)`、`_tagHtml(rg)`、`_syncOverlayTags()`；`_refreshList()` 重写为两行卡片 + 计数 + 空状态 + 自动滚动到选中行；`_drawOverlays()` 每框输出 `.bbox-label/.bbox-tag/4×.bbox-handle`；`analyzeRegion` 成功后补 `_refreshList()`（让选中行及时显示字体·字号）。
+  - `syncPropsToUI()` 补 `#propStrokeVal`、`#propWeight`、三个色块背景、滑块 `--p` 填充；相似字体预览 URL `size=48`；`_renderStateChips()` 增加 `best_family` 与 `px` 两个 chip。
+  - `setMode` / `_applyViewMode` 改为 `_hideOverlays(WS.mode !== 'replace'); _syncOverlayTags(); renderPreview();`（不再在“原文字”视图隐藏识别框）。
+  - 新增并导出 `saveAndDownload()`（未保存先 `saveImage()` 再 `downloadImage()`）；`onSessionReady` / `onSessionReset` 增删 `body.has-session`；`refreshI18n()` 补 `_syncOverlayTags()` 与空会话时 `#topFilename` 文案。
+- `app/static/js/i18n.js`：中英双表去 emoji、改短文案；新增 `ws.engine*`、`ws.empty_title/desc`、`ws.tag_original/replaced/preview/new/pending`、`ws.add_textbox_short/tip`、`ws.detect_tip`、`ws.tool.*_tip`、`ws.save_tip/download_tip`、`ws.auto_fit_tip`、`drop.title/sub/feat1-3`、`prop.hint_short/redetect_font/reapply_tip/prop.style`、`guide.*` 等键。
+- `docs/ui-mockup/`：第八轮效果图与设计说明随本轮一并入库（`docs/ui-mockup/assets/` 含演示图与 ZenOldMincho 字体副本）。
+
+### 16.3 验证
+- `PYTHONPATH=app venv_app/bin/python -m pytest -q`：**89 passed**。
+- `node tests/js/test_workspace_view_preview.js`：`ALL VIEW-TOGGLE CHECKS PASSED`（41 项）；`node --check workspace.js / i18n.js` 通过。
+- 真实浏览器（Edge 无头 + CDP 9333 驱动 `http://127.0.0.1:5001`）端到端：上传 → 识别 40 处 → 选中 `130/90mmHg`（Baskerville · 11px，5 张相似字体卡）→ 改字号/粗细 → 应用替换（toast「已替换文字」，标签「已替换」）→ 切换「原文字」视图（标签「原文字」、替换文字叠加）→ 切换英文；`events []` 无 JS 报错。截图存 `/tmp/ui-shots/app_*.png`。
+- 已知：Flask 模板缓存——改模板后需重启 Flask 进程；OCR 把 `130/90mmHg` 识别成 `130/90mmllg`、字体首选 Baskerville 属上一轮既有识别精度问题，非本轮引入。
+
+### 16.4 说明 / 后续
+- 第八轮 4 个待确认项未逐条回复，按效果图默认落地：品牌保留「图片文字编辑器」、rail 仅 4 工具（无快捷键/反馈入口）、粗细用滑块（300–900，步进 100）、下载为黑底主按钮 + 保存幽灵按钮。
+- 细节可继续打磨：英文下右面板部分长文案（`Original text …`、`LaMa (recommen…`）会截断；子面板沿用旧结构只做了标题/控件换肤。

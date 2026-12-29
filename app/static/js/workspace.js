@@ -201,7 +201,8 @@
       show(replacePane);
       if (cvMask) cvMask.style.pointerEvents = 'none';
       if (cvText) cvText.style.pointerEvents = 'none';
-      _hideOverlays(WS.viewMode === 'original');
+      _hideOverlays(false);
+      _syncOverlayTags();
       S.currentStep = 1;
       _refreshList();
     } else if (mode === 'mask') {
@@ -288,31 +289,91 @@
     }
   }
 
+  function _listMeta(rg) {
+    if (rg && rg.sample) {
+      const fam = String(rg.sample.best_family || '').trim();
+      const fs = Math.round(+rg.sample.font_size || 0);
+      if (fam && fs) return fam + ' · ' + fs + 'px';
+      if (fam) return fam;
+      if (fs) return fs + 'px';
+    }
+    if (rg && rg.isNew) return t('ws.new_text_box');
+    if (rg && WS._analyzing && WS._analyzing.has(rg.id)) return t('ws.analyzing');
+    return '';
+  }
+
   function _refreshList() {
     const el = $('wsTextList');
     if (!el) return;
+    const cnt = $('wsTextCount');
+    if (cnt) cnt.textContent = String(S.sessionId ? WS.regions.length : 0);
+    const addBtn = $('btnAddTextBox2');
+    if (addBtn) addBtn.disabled = !S.sessionId;
+
     if (!S.sessionId) {
-      el.innerHTML = `<div class="ws-text-empty">${esc(t('ws.empty_list'))}</div>`;
+      el.innerHTML = `<div class="ws-text-empty">
+          <div class="empty-ill"><svg class="ic"><use href="#i-image"/></svg></div>
+          <h4>${esc(t('ws.empty_title'))}</h4>
+          <p>${esc(t('ws.empty_desc'))}</p>
+        </div>`;
       return;
     }
     if (!WS.regions.length) {
-      el.innerHTML = `<div class="ws-text-empty">${esc(t('ws.no_texts'))}</div>`;
+      el.innerHTML = `<div class="ws-text-empty"><p>${esc(t('ws.no_texts'))}</p></div>`;
       return;
     }
     el.innerHTML = WS.regions.map((rg, i) => {
-      const label = (rg.ocr || '').trim() || t('ws.region_n', { n: i + 1 });
-      const done = rg.status === 'applied' ? `<span class="txt-item-badge">✓</span>` : '';
-      return `<div class="txt-item${rg.id === WS.selectedId ? ' active' : ''}"
+      const label = (rg.ocr || '').trim() ||
+        (rg.isNew ? t('ws.new_text_box') : t('ws.region_n', { n: i + 1 }));
+      const done = rg.status === 'applied';
+      const meta = _listMeta(rg);
+      const state = done
+        ? `<span class="txt-state"><svg class="ic"><use href="#i-check"/></svg>${esc(t('ws.applied'))}</span>`
+        : '';
+      return `<div class="txt-item${rg.id === WS.selectedId ? ' active' : ''}${done ? ' done' : ''}"
                    data-id="${rg.id}" onclick="selectRegion('${rg.id}')"
                    title="${esc(label)}">
-                <span class="txt-item-text">${esc(label)}</span>${done}
+                <span class="txt-item-text">${esc(label)}</span>
+                <span class="txt-item-meta"><span class="txt-meta-left">${esc(meta)}</span>${state}</span>
               </div>`;
     }).join('');
+
+    // Keep the selected row visible; don't jump if it is already on screen.
+    const scroller = $('wsListScroll');
+    const active = el.querySelector ? el.querySelector('.txt-item.active') : null;
+    if (scroller && active && typeof active.offsetTop === 'number') {
+      const rowH = active.offsetHeight || 58;
+      const viewH = scroller.clientHeight || 0;
+      const top = active.offsetTop;
+      const visible = viewH && top >= scroller.scrollTop + 12 &&
+        (top + rowH) <= scroller.scrollTop + viewH - 12;
+      if (!visible) scroller.scrollTop = Math.max(0, top - 4 * rowH);
+    }
   }
 
   function _clearOverlays() {
     WS.overlayEls.forEach(el => el.remove());
     WS.overlayEls.clear();
+  }
+
+  function _tagHtml(rg) {
+    const orig = WS.viewMode === 'original';
+    const applied = !!(rg && rg.status === 'applied' && !orig);
+    const label = orig ? t('ws.tag_original')
+      : applied ? t('ws.tag_replaced')
+      : (rg && rg.pending) ? t('ws.tag_pending')
+      : (rg && rg.isNew) ? t('ws.tag_new')
+      : t('ws.tag_preview');
+    const check = applied ? '<svg class="ic"><use href="#i-check"/></svg>' : '';
+    return check + esc(label);
+  }
+
+  function _syncOverlayTags() {
+    WS.overlayEls.forEach((el, id) => {
+      const rg = WS.regions.find(r => r.id === id);
+      const tag = el.querySelector ? el.querySelector('.bbox-tag') : null;
+      if (tag && rg) tag.innerHTML = _tagHtml(rg);
+    });
   }
 
   function _drawOverlays() {
@@ -329,6 +390,7 @@
       el.style.top    = (y0 * S.scale) + 'px';
       el.style.width  = Math.max(4, (x1 - x0) * S.scale) + 'px';
       el.style.height = Math.max(4, (y1 - y0) * S.scale) + 'px';
+
       const ocr = (rg.ocr || '').trim();
       const lbl = document.createElement('div');
       lbl.className = 'bbox-label';
@@ -336,6 +398,19 @@
         ? (ocr.length > 26 ? ocr.slice(0, 26) + '…' : ocr)
         : t('ws.region_n', { n: i + 1 });
       el.appendChild(lbl);
+
+      // Status tag + corner handles are only visible for the selected box
+      // (see style.css); other boxes stay transparent until hovered.
+      const tag = document.createElement('div');
+      tag.className = 'bbox-tag';
+      tag.innerHTML = _tagHtml(rg);
+      el.appendChild(tag);
+      ['tl', 'tr', 'bl', 'br'].forEach(pos => {
+        const h = document.createElement('span');
+        h.className = 'bbox-handle ' + pos;
+        el.appendChild(h);
+      });
+
       el.addEventListener('click', ev => {
         ev.stopPropagation();
         selectRegion(rg.id);
@@ -343,8 +418,7 @@
       stack.appendChild(el);
       WS.overlayEls.set(rg.id, el);
     });
-    // Boxes are hidden in the "original text" view so the real text is clear.
-    if (WS.viewMode === 'original') _hideOverlays(true);
+    _hideOverlays(WS.mode !== 'replace');
   }
 
   // Keep boxes aligned when zooming
@@ -441,10 +515,12 @@
         rg.sample    = info;
         rg.sampleUrl = info.sample_url || null;
         rg.hasSample = true;
+        _refreshList();   // show the detected font · size under the row
         if (!rg.ocr && info.ocr_text) {
           rg.ocr = info.ocr_text;
           _refreshList();
-          const lbl = WS.overlayEls.get(rg.id)?.querySelector('.bbox-label');
+          const ov = WS.overlayEls.get(rg.id);
+          const lbl = ov && ov.querySelector ? ov.querySelector('.bbox-label') : null;
           if (lbl) lbl.textContent = rg.ocr.slice(0, 26);
         }
       }
@@ -542,6 +618,7 @@
     setVal('propRotation',   Math.round(p.rotation || 0));
     setTxt('propRotationVal', Math.round(p.rotation || 0) + '°');
     setVal('propStrokeWidth', Math.round(p.stroke_width || 0));
+    setTxt('propStrokeVal', Math.round(p.stroke_width || 0) + 'px');
     setVal('propStrokeColor', p.stroke_color || '#ffffff');
     setVal('propShadowX', p.shadow_x);
     setVal('propShadowY', p.shadow_y);
@@ -555,12 +632,20 @@
     const sopts = $('propShadowOpts');
     if (sopts) sopts.classList.toggle('hidden', !p.shadow_enabled);
 
-    // weight buttons
+    // weight (range slider + legacy segmented buttons if present)
     const w = parseInt(p.weight, 10) || 400;
     setTxt('propWeightVal', String(w));
+    setVal('propWeight', w);
     document.querySelectorAll('#weightRow .seg-mini').forEach(b => {
       b.classList.toggle('active', Math.abs((+b.dataset.w) - w) <= 50);
     });
+
+    // colour swatches + slider fills (mockup: pink filled track)
+    const sw = $('propColorSwatch');   if (sw) sw.style.background = p.color || '#000000';
+    const sw2 = $('propStrokeSwatch'); if (sw2) sw2.style.background = p.stroke_color || '#ffffff';
+    const sw3 = $('propShadowSwatch'); if (sw3) sw3.style.background = p.shadow_color || '#000000';
+    ['propFontSize', 'propWeight', 'propSpacing', 'propLineHeight', 'propOpacity', 'propStrokeWidth']
+      .forEach(id => _setRangeFill($(id)));
 
     // format buttons
     _toggleCls('fmtBold', w >= 600);
@@ -604,7 +689,7 @@
         matchesEl.innerHTML = ms.map((m) => {
           const url = '/api/font-preview?family=' + encodeURIComponent(m.family) +
             '&text=' + encodeURIComponent(prevTxt) +
-            '&size=30&color=' + encodeURIComponent('#1f2330');
+            '&size=48&color=' + encodeURIComponent('#1f2330');
           return `<button class="match-card${p.font_family === m.family ? ' active' : ''}"
                    onclick="chooseMatchFont('${esc(m.family).replace(/'/g, "\\'")}')"
                    title="${esc(m.family)} ${Math.round((m.score || 0) * 100)}%">
@@ -628,6 +713,14 @@
     if (e) e.classList.toggle('active', !!on);
   }
 
+  function _setRangeFill(el) {
+    if (!el) return;
+    const min = +el.min, max = +el.max, v = +el.value;
+    if (!(max > min) || !Number.isFinite(v)) return;
+    const pct = Math.max(0, Math.min(100, (v - min) / (max - min) * 100));
+    el.style.setProperty('--p', pct.toFixed(1) + '%');
+  }
+
   function _renderStateChips(s) {
     if (!s) {
       return `<span class="state-chip">${esc(t('prop.no_matches'))}</span>`;
@@ -635,6 +728,8 @@
     const chips = [];
     const add = (label, on) => chips.push(
       `<span class="state-chip${on ? ' on' : ''}">${esc(label)}</span>`);
+    if (s.best_family) add(s.best_family, true);
+    if (s.font_size) add(Math.round(s.font_size) + 'px', true);
     if (s.weight) add(t('state.weight', { v: s.weight }), (s.weight || 400) >= 600);
     if (s.italic) add(t('state.italic'), true);
     if (s.underline) add(t('state.underline'), true);
@@ -1126,7 +1221,12 @@
 
     WS.busy = true;
     const btn = $('btnApplyReplace');
-    if (btn) { btn.disabled = true; btn.textContent = t('ws.applying'); }
+    const btnLbl = $('btnApplyLabel');
+    const setApplyLabel = (txt) => {
+      if (!btn) return;
+      if (btnLbl) btnLbl.textContent = txt; else btn.textContent = txt;
+    };
+    if (btn) { btn.disabled = true; setApplyLabel(t('ws.applying')); }
     showLoading(t('ws.applying'));
 
     try {
@@ -1191,7 +1291,7 @@
       toast(err.message, 'error');
     } finally {
       WS.busy = false;
-      if (btn) { btn.disabled = false; btn.textContent = t('ws.apply'); }
+      if (btn) { btn.disabled = false; setApplyLabel(t('ws.apply')); }
       hideLoading();
     }
   }
@@ -1578,7 +1678,8 @@
     if (url && url !== prev && typeof reloadBase === 'function') {
       reloadBase();
     }
-    _hideOverlays(WS.viewMode === 'original');
+    _hideOverlays(WS.mode !== 'replace');
+    _syncOverlayTags();
     renderPreview();
   }
 
@@ -1641,6 +1742,13 @@
     a.click();
   }
 
+  // Top-bar "下载": save to the output folder first when needed, then download.
+  async function saveAndDownload() {
+    if (!S.sessionId) return;
+    if (!S.downloadUrl) await saveImage();
+    if (S.downloadUrl) downloadImage();
+  }
+
   // Called by the patched handleFileSelect in editor.js after an upload.
   function onSessionReady(file, d) {
     WS.regions = [];
@@ -1666,8 +1774,9 @@
     }
     const zc = $('zoomControls');
     if (zc) zc.classList.remove('hidden');
-    const dl = $('btnDownload');
-    if (dl) dl.style.display = 'none';
+    if (document.body) document.body.classList.add('has-session');
+    S.downloadUrl = null;
+    S.downloadName = null;
     showPropEmpty();
 
     // Fresh document: analyse right away so the user can click any text.
@@ -1690,8 +1799,9 @@
     _clearOverlays();
     const fn = $('topFilename');
     if (fn) fn.textContent = t('ws.empty_list');
-    const dl = $('btnDownload');
-    if (dl) dl.style.display = 'none';
+    if (document.body) document.body.classList.remove('has-session');
+    S.downloadUrl = null;
+    S.downloadName = null;
     showPropEmpty();
     _refreshList();
     _syncViewButtons();
@@ -1701,8 +1811,13 @@
   function refreshI18n() {
     _refreshList();
     syncPropsToUI();
+    _syncOverlayTags();
     const lbl = $('detectBtnLabel');
     if (lbl) lbl.textContent = t('ws.detect');
+    if (!S.sessionId) {
+      const fn = $('topFilename');
+      if (fn) fn.textContent = t('ws.empty_list');
+    }
     _syncViewButtons();
   }
 
@@ -1811,6 +1926,7 @@
     setViewMode,
     saveImage,
     downloadImage,
+    saveAndDownload,
     onSessionReady,
     onSessionReset,
     refreshWorkspaceI18n: refreshI18n,
