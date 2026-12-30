@@ -627,3 +627,31 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 - 端到端（Flask 5001 + IOPaint 8080）：上传原图 → 自动识别 44 个区域（localocr）识别框全部贴合转正后的文字与表格线（`/tmp/ui-shots/e2e/boxes_deskewed.png`）→ `/api/replace-region` 替换 `罗永艳→张三`、`130/90mmHg→120/80mmHg`、`汉滨区第三人民医院健康体检表→汉滨区第二人民医院健康体检表`，字体/字号/字重匹配自然、基线水平（`/tmp/ui-shots/e2e/replace_cmp.png`、`result_small.png`）。
 - 测试：新增 `tests/test_deskew.py` 14 项（已知倾角回收、平直/空白/小图返回 0、灰度输入、转正后残差、内容像素不丢失、已正图 no-op、超 10° 不转、`/api/upload` 返回角度/尺寸/落盘图已转正、平直图返回 0）；`pytest -q` **113 passed**；`node tests/js/test_workspace_view_preview.js` 全过。
 - 说明：「查找替换」(`/api/replace-word`) 走各自的逐区域旋转纠正，未接入整图转正。
+
+---
+
+## 20. OCR 升级到 RapidOCR 3.10 + PP-OCRv6 medium（2026-12-30）
+
+### 20.1 背景
+- 原 `app/local_ocr.py` 用 `rapidocr-onnxruntime 1.4.4`，内置 PP-OCRv4（det 4.5 MB / rec 10.9 MB）。用户希望换用 ModelScope `RapidAI/RapidOCR` 的 **PP-OCRv6 medium**（det 62 MB / rec 76.6 MB，官方 W-Avg 83.2 vs v5_mobile 73.7，印刷中文 91.5 vs 86.0）。
+- 旧包不支持 v6，需用新包 `rapidocr` 3.x（3.10.1 的 `default_models.yaml` 已内置 PP-OCRv6 tiny/small/medium 的 ONNX 路由与 SHA256）。
+
+### 20.2 改动
+- 模型文件（`models/` 已 gitignore，不入库；SHA256 与官方一致）：
+  - `models/rapidocr/PP-OCRv6_det_medium.onnx`（59 MB，`92078b73…`）
+  - `models/rapidocr/PP-OCRv6_rec_medium.onnx`（73 MB，`eef44482…`）
+  - `models/rapidocr/ch_ppocr_mobile_v2.0_cls_mobile.onnx`（572 KB，`e47acedf…`，方向分类默认模型）
+  - ONNX 识别模型已内嵌字典，无需 `ppocrv6_dict.txt`；文件名保持官方原名、平铺在 `model_root_dir`（rapidocr 3.x 按 `目录/URL 文件名` 查找）。
+- `app/local_ocr.py`
+  - 新增环境变量：`OCR_MODEL_DIR`（默认 `<project>/models/rapidocr`）、`OCR_VERSION`（默认 `PP-OCRv6`）、`OCR_MODEL_TYPE`（默认 `medium`）、`OCR_DET_MODEL_TYPE`/`OCR_REC_MODEL_TYPE`（单独覆盖）、`OCR_USE_CLS`（`false` 关方向分类）、`OCR_ENGINE=legacy`（强制旧引擎）。
+  - 优先 `from rapidocr import RapidOCR` + `RapidOCR(params={...})`（`Global.model_root_dir/log_level/use_cls`、`Det/Rec.ocr_version/model_type` 传 `OCRVersion`/`ModelType` 枚举）；`_from_new_output()` 把 `RapidOCROutput(boxes,txts,scores)` 归一成旧的 `[[poly, text, score], …]`，`detect_lines/detect_words` 对外接口不变。
+  - 新引擎初始化失败才回退 `rapidocr_onnxruntime`；旧包已从 `venv_app` 卸载。
+- `requirements.txt`：补上 OCR 依赖 `rapidocr>=3.10`、`onnxruntime>=1.20`（此前漏列，按旧 requirements 安装会静默退化到纯 CV 框）。
+- 清理：卸载 `rapidocr-onnxruntime 1.4.4`（连带旧 PP-OCRv4 模型）、删除 `venv_app/.../rapidocr/models/` 下重复的 v6 small 模型、删除 `output/edited_*.png` 与 `.pytest_cache`、临时下载目录 `/tmp/rap_test` 等；`temp/` 下历史会话（139 MB）保留未动。
+
+### 20.3 验证（真实体检表，转正后 1322×1737）
+- 新引擎：`rapidocr 3.10.1 (det=PP-OCRv6/medium, rec=PP-OCRv6/medium, cls=True)`，44 行文本；冷启 3.98 s / 热推理 3.35 s（旧 v4：冷 0.72 s / 热 0.73 s，约 4.6×）。
+- 文本对比（44 行）：`心肺隔→心肺膈`（医学术语正确）、`划“/，→划“/”，`（补全右引号）等 3 处变准；`左一/右一→左-/右-` 2 处变差；其余为框配对差异或印章区噪声。
+- 端到端：上传 → 自动转正 `-1.38°` → `/api/auto-detect` 4.96 s（旧约 2.0 s）、`method=localocr`、44 区域 → `/api/replace-region` 替换 `罗永艳→张三`(Songti 33)、`130/90mmHg→120/80mmHg`(Baskerville 34)、标题 `第三→第二人民医院`(STHeiti Medium 45) 均正常。
+- 测试：新增 `tests/test_local_ocr.py` 6 项（默认配置指向 `models/rapidocr`、环境变量覆盖、新引擎可用且旧包已卸载、输出归一化/空结果、无引擎时返回空）；`pytest -q` **119 passed**；`node tests/js/test_workspace_view_preview.js` 全过。Flask 已重启（5001）。
+- 性能备注：medium 比 v4 慢约 2.6 s/张；如需更快可设 `OCR_MODEL_TYPE=small`（仍 PP-OCRv6）。

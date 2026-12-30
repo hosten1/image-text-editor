@@ -3,6 +3,20 @@ Local OCR — offline text detection + recognition via RapidOCR (PaddleOCR ONNX)
 
 No API key, no network. Works for Chinese + English, printed and stylised text.
 
+Engine: `rapidocr` 3.x (default) running PP-OCRv6 ONNX models (medium by
+default) from `<project>/models/rapidocr/`.  The legacy
+`rapidocr_onnxruntime` package (PP-OCRv4) is only used as a fallback when the
+new engine or its models are unavailable.
+
+Tunable via env vars:
+  OCR_MODEL_DIR        model folder (default: <project>/models/rapidocr)
+  OCR_VERSION          PP-OCRv4 | PP-OCRv5 | PP-OCRv6   (default PP-OCRv6)
+  OCR_MODEL_TYPE       tiny | small | medium | server | mobile (default medium)
+  OCR_DET_MODEL_TYPE   optional override for the detection model tier
+  OCR_REC_MODEL_TYPE   optional override for the recognition model tier
+  OCR_USE_CLS          "false" disables the direction classifier (default on)
+  OCR_ENGINE           "legacy" forces rapidocr_onnxruntime (PP-OCRv4)
+
 Returns:
   detect_lines(image) → [{"text", "bbox": [x0,y0,x1,y1], "score", "poly"}]
   detect_words(image) → same, but each line is split into word-level tokens
@@ -11,15 +25,20 @@ Returns:
 """
 
 import logging
+import os
 import re
 import threading
 from pathlib import Path
-from typing import Dict, List, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 from PIL import Image
 
 log = logging.getLogger(__name__)
+
+# Project root = parent of app/
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_DEFAULT_MODEL_DIR = _PROJECT_ROOT / "models" / "rapidocr"
 
 # Approximate relative advance widths used to split a line box into tokens.
 _NARROW = set("iljtfr1I.,:;'|!()[]{}")
@@ -51,32 +70,121 @@ _TOKEN_RE = re.compile(
 
 
 class LocalOCR:
-    """Thin lazy wrapper around RapidOCR."""
+    """Thin lazy wrapper around RapidOCR (new `rapidocr` 3.x, legacy fallback)."""
 
     def __init__(self):
         self._engine = None
+        self._engine_kind = ""          # "rapidocr" | "legacy"
         self._lock = threading.Lock()
         self._failed = False
+        self.model_dir = Path(
+            os.environ.get("OCR_MODEL_DIR", str(_DEFAULT_MODEL_DIR))
+        ).expanduser()
+        self.version = os.environ.get("OCR_VERSION", "PP-OCRv6").strip() or "PP-OCRv6"
+        self.model_type = os.environ.get("OCR_MODEL_TYPE", "medium").strip() or "medium"
+        self.det_model_type = (
+            os.environ.get("OCR_DET_MODEL_TYPE", "").strip() or self.model_type
+        )
+        self.rec_model_type = (
+            os.environ.get("OCR_REC_MODEL_TYPE", "").strip() or self.model_type
+        )
+        self.use_cls = (
+            os.environ.get("OCR_USE_CLS", "true").strip().lower() != "false"
+        )
+        self._force_legacy = (
+            os.environ.get("OCR_ENGINE", "").strip().lower() == "legacy"
+        )
 
     # ── availability ─────────────────────────────────────────
-    def available(self) -> bool:
-        if self._engine is not None:
-            return True
-        if self._failed:
+    def _can_new(self) -> bool:
+        if self._force_legacy:
             return False
+        try:
+            import rapidocr  # noqa: F401
+            from rapidocr.utils.typings import ModelType, OCRVersion  # noqa: F401
+            return True
+        except Exception:
+            return False
+
+    def _can_legacy(self) -> bool:
         try:
             import rapidocr_onnxruntime  # noqa: F401
             return True
         except Exception:
             return False
 
-    def _get_engine(self):
+    def available(self) -> bool:
+        if self._engine is not None:
+            return True
+        if self._failed:
+            return False
+        return self._can_new() or self._can_legacy()
+
+    def _build_new_engine(self):
+        from rapidocr import RapidOCR
+        from rapidocr.utils.typings import ModelType, OCRVersion
+
+        try:
+            version = OCRVersion(self.version)
+        except ValueError:
+            log.warning("Unknown OCR_VERSION %r, falling back to PP-OCRv6", self.version)
+            version = OCRVersion.PPOCRV6
+        try:
+            det_type = ModelType(self.det_model_type)
+        except ValueError:
+            log.warning("Unknown det model type %r, using 'medium'", self.det_model_type)
+            det_type = ModelType.MEDIUM
+        try:
+            rec_type = ModelType(self.rec_model_type)
+        except ValueError:
+            log.warning("Unknown rec model type %r, using 'medium'", self.rec_model_type)
+            rec_type = ModelType.MEDIUM
+
+        self.model_dir.mkdir(parents=True, exist_ok=True)
+        params = {
+            "Global.model_root_dir": str(self.model_dir),
+            "Global.log_level": "warning",
+            "Global.use_cls": bool(self.use_cls),
+            "Det.ocr_version": version,
+            "Det.model_type": det_type,
+            "Rec.ocr_version": version,
+            "Rec.model_type": rec_type,
+        }
+        engine = RapidOCR(params=params)
+        try:
+            from importlib.metadata import version as _pkg_version
+            pkg_ver = _pkg_version("rapidocr")
+        except Exception:
+            pkg_ver = "?"
+        log.info(
+            "LocalOCR engine: rapidocr %s (det=%s/%s, rec=%s/%s, cls=%s, dir=%s)",
+            pkg_ver,
+            version.value, det_type.value, version.value, rec_type.value,
+            self.use_cls, self.model_dir,
+        )
+        return engine
+
+    def _get_engine(self) -> Tuple[object, str]:
         if self._engine is None:
             with self._lock:
                 if self._engine is None:
-                    from rapidocr_onnxruntime import RapidOCR
-                    self._engine = RapidOCR()
-        return self._engine
+                    if self._can_new():
+                        try:
+                            self._engine = self._build_new_engine()
+                            self._engine_kind = "rapidocr"
+                            return self._engine, self._engine_kind
+                        except Exception as e:
+                            log.warning(
+                                "rapidocr 3.x init failed (%s); trying legacy engine", e
+                            )
+                    if self._can_legacy():
+                        from rapidocr_onnxruntime import RapidOCR as LegacyRapidOCR
+                        self._engine = LegacyRapidOCR()
+                        self._engine_kind = "legacy"
+                        log.info("LocalOCR engine: rapidocr_onnxruntime (PP-OCRv4)")
+                    else:
+                        raise RuntimeError("no OCR engine available")
+        return self._engine, self._engine_kind
 
     # ── helpers ──────────────────────────────────────────────
     @staticmethod
@@ -89,11 +197,34 @@ class LocalOCR:
             return image
         return str(image)
 
+    @staticmethod
+    def _from_new_output(out) -> list:
+        """Normalise a rapidocr 3.x RapidOCROutput into [[poly, text, score], …]."""
+        if out is None:
+            return []
+        txts = getattr(out, "txts", None)
+        boxes = getattr(out, "boxes", None)
+        scores = getattr(out, "scores", None)
+        if not txts or boxes is None:
+            return []
+        boxes = np.asarray(boxes, dtype=np.float64).reshape(-1, 4, 2)
+        scores = list(scores) if scores is not None else [1.0] * len(txts)
+        res = []
+        for i, txt in enumerate(txts):
+            if i >= len(boxes):
+                break
+            poly = [[float(p[0]), float(p[1])] for p in boxes[i]]
+            score = float(scores[i]) if i < len(scores) else 1.0
+            res.append([poly, str(txt), score])
+        return res
+
     def _run(self, image) -> list:
         if not self.available():
             return []
         try:
-            engine = self._get_engine()
+            engine, kind = self._get_engine()
+            if kind == "rapidocr":
+                return self._from_new_output(engine(self._load(image)))
             res, _ = engine(self._load(image))
             return res or []
         except Exception as e:

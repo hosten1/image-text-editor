@@ -17,6 +17,12 @@ opencv-python>=4.8
 requests>=2.31
 python-dotenv>=1.0
 
+# OCR (offline, no API key): RapidOCR 3.x runtime + ONNX Runtime.
+# Models (PP-OCRv6 det/rec medium + PP-OCRv4 cls) live in models/rapidocr/
+# and are auto-downloaded there on first run if missing.
+rapidocr>=3.10
+onnxruntime>=1.20
+
 # Optional: nicer font handling
 fonttools>=4.50
 
