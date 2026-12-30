@@ -576,6 +576,36 @@ def test_cell_width_rejects_proportional_fonts():
         assert FontSampler._is_halfwidth_line(mask, "130/90mmHg") == 0.0, fam
 
 
+def _blurred_line_mask(text, family, size=26, blur=0.6, dilate=3):
+    """Scan-like line: blurred + dilated, so touching glyphs (m/H or mm)
+    merge into single blobs and the advance sequence has 2-cell gaps."""
+    t = TextOverlay()
+    f = t._load_font(family, size, False, False, text)
+    im = Image.new("L", (len(text) * size * 2, size * 3), 0)
+    ImageDraw.Draw(im).text((10, 10), text, font=f, fill=255)
+    a = cv2.GaussianBlur(np.array(im), (0, 0), blur)
+    ys, xs = np.where(a > 60)
+    mask = (a[ys.min():ys.max() + 1, xs.min():xs.max() + 1] > 60).astype(np.uint8)
+    return cv2.dilate(mask, np.ones((dilate, dilate), np.uint8))
+
+
+def test_cell_width_detects_merged_blurred_monospace_line():
+    """Regression: '130/90mmHg' on the photographed health form has its
+    'mH'/'mm' merged by scan blur, giving gap multiples [.., 17, 35, 35].
+    The old median+spread test rejected it as proportional; integer-multiple
+    grid fitting must recover the cell."""
+    mask = _blurred_line_mask("130/90mmHg", "Menlo")
+    cell = FontSampler._estimate_cell_width(mask, "130/90mmHg")
+    assert 12 <= cell <= 22, cell
+    assert FontSampler._is_halfwidth_line(mask, "130/90mmHg") > 0
+
+
+def test_cell_width_blurred_proportional_stays_rejected():
+    for fam in ("Times New Roman", "Baskerville", "Arial"):
+        mask = _blurred_line_mask("130/90mmHg", fam)
+        assert FontSampler._is_halfwidth_line(mask, "130/90mmHg") == 0.0, fam
+
+
 def test_halfwidth_line_matches_cjk_serif_faces():
     """Fixed-advance ASCII lines on Chinese forms come from a CJK face's
     half-width glyphs (Songti / SimSun / Mincho), so the candidate pool must

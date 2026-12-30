@@ -1110,9 +1110,13 @@ class FontSampler:
         regular advance spacing of the glyph columns and return the cell
         width in px, or 0.0 when the line is proportional / unclear.
 
-        Method: take the ink-column profile, cut it into runs, and check
-        whether the glyph boxes sit on an evenly spaced grid (spacing
-        variance small relative to the mean and enough glyphs to judge).
+        Method: measure the glyph boxes (connected components) and check
+        whether their left edges sit on an evenly spaced grid.  Blurred
+        scans merge touching glyphs ("mH" / "mm" become one blob), so a
+        gap is allowed to be an INTEGER MULTIPLE of the cell (the blob's
+        left edge is still on the grid); a proportional face gives
+        non-multiple advances (m ≈ 1.6×, i ≈ 0.5× the digit width) and is
+        rejected.
         """
         m = mask > 0
         if int(m.sum()) < 40:
@@ -1122,34 +1126,11 @@ class FontSampler:
         x0, x1 = int(xs.min()), int(xs.max()) + 1
         sub = m[y0:y1, x0:x1].astype(np.uint8)
 
-        # Column projection → contiguous ink runs (glyph columns).
-        col_has = sub.any(axis=0)
-        runs = []
-        c0 = None
-        for i, v in enumerate(col_has):
-            if v and c0 is None:
-                c0 = i
-            elif not v and c0 is not None:
-                runs.append((c0, i))
-                c0 = None
-        if c0 is not None:
-            runs.append((c0, len(col_has)))
-        # Drop 1-px slivers (noise / serif tips) and merge runs that are
-        # closer than 1px (anti-aliased gaps inside one glyph).
-        clean = []
-        for a, b in runs:
-            if b - a < 2:
-                continue
-            if clean and a - clean[-1][1] <= 1:
-                clean[-1] = (clean[-1][0], b)
-            else:
-                clean.append((a, b))
-        runs = clean
-        if len(runs) < 3:
-            return 0.0
-
-        # Glyph boxes: use component areas (via cv2) for width/height so
-        # merged letter pairs (e.g. "mm" touching) don't pollute spacing.
+        # Glyph boxes via connected components (area/height filter drops
+        # noise specks and punctuation dots).  NOTE: no column-run pre-check
+        # here — a 1-px gap between blurred glyphs merges all runs into one
+        # and used to reject perfectly fixed-advance scans before the
+        # component boxes were even looked at.
         try:
             import cv2 as _cv2
             n, lab, stats, _ = _cv2.connectedComponentsWithStats(sub, 8)
@@ -1175,22 +1156,50 @@ class FontSampler:
         if len(tall) < 3:
             return 0.0
 
-        # Left-edge positions of consecutive tall glyphs; the cell is the
-        # median left-to-left advance.  A half-width face gives advances
-        # tightly clustered around one value; proportional faces vary by
-        # 30–80% (i vs H, m vs 0) — cap the spread to detect that.
+        # Left edges of consecutive full-height glyphs.  A fixed-advance
+        # face puts them on a regular grid; fit the cell width allowing
+        # gaps that are integer multiples (merged blobs in blurry scans).
         lefts = [b[0] for b in tall]
         gaps = [lefts[i + 1] - lefts[i] for i in range(len(lefts) - 1)]
         gaps = [g for g in gaps if g > 0.35 * body_h]
         if len(gaps) < 2:
             return 0.0
-        sg = sorted(gaps)
-        cell = float(np.median(sg))
-        if cell < 0.35 * body_h or cell > 2.4 * body_h:
+
+        lo, hi = 0.35 * body_h, 2.4 * body_h
+        # Candidate cells: each gap itself, or a gap split into k blobs
+        # (k = 2..4 merged glyphs).
+        cands = set()
+        for g in gaps:
+            for k in (1, 2, 3, 4):
+                c = g / float(k)
+                if lo <= c <= hi:
+                    cands.add(round(c, 3))
+        best = None  # (score, refined_cell)
+        for c in sorted(cands, reverse=True):
+            ks = [max(1, int(round(g / c))) for g in gaps]
+            # Need at least two single-cell gaps, otherwise the candidate is
+            # a multiple of the true cell (e.g. two merged pairs) or a
+            # coincidence on a nearly fully merged line.
+            if sum(1 for k in ks if k == 1) < 2:
+                continue
+            errs = [abs(g - k * c) / c for g, k in zip(gaps, ks)]
+            mx = max(errs)
+            mean = sum(errs) / len(errs)
+            # A half-width face keeps every advance within a few percent of
+            # k·cell (pixel rounding + side-bearing jitter).  Proportional
+            # faces land far outside (m/i ≈ 0.5–0.6 off the digit cell).
+            if mx > 0.18 or mean > 0.09:
+                continue
+            score = mean + 0.5 * mx
+            # Refine with all gaps: multi-cell gaps average out the ±1 px
+            # rounding of the single-cell ones.
+            refined = sum(g / float(k) for g, k in zip(gaps, ks)) / len(gaps)
+            if best is None or score < best[0] - 1e-9:
+                best = (score, refined)
+        if best is None:
             return 0.0
-        # Consistency: a fixed-advance face has gap spread < ~35%.
-        spread = (float(np.percentile(sg, 85)) - float(np.percentile(sg, 15)))
-        if cell <= 0 or spread / cell > 0.42:
+        cell = float(best[1])
+        if cell < lo or cell > hi:
             return 0.0
         # Width evidence: the tight ink width of the line should be close
         # to (n_chars - 1 + fill) * cell.  Without a text we can only

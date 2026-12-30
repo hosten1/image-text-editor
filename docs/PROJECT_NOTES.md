@@ -724,3 +724,44 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
   - `app/static/js/i18n.js`：新增 `ws.recognizing`（中：`正在识别中…` / 英：`Recognizing text…`）。
   - `app/templates/index.html`：`i18n.js?v=20261230-loading`、`workspace.js?v=20261230-loading`。
   - `tests/js/test_preview_ink_align.js` 增补 3 项：`detectText` 调用 `showLoading('ws.recognizing')`、识别结束后遮罩关闭、区域正常填充（13 项全过）。
+
+---
+
+## 24. 数字+字母混排行（半角等宽）检测修复（2026-12-30）
+
+### 24.1 现象
+- 用户截图 `130/90mmHg` 行（体检表血压）。替换结果字形明显比原字粗大、变宽（原字高 23–24 px 的瘦长半角宋体数字，替换成 `Baskerville` 后 m/H 撑开、整行被压挤），与「识别位置/字体」的老问题同源。
+- 实测该区域：`cell_width 0.0`，最佳字体 `Baskerville 0.744`（Songti 只排 0.730），字体落到西文比例衬线。
+
+### 24.2 根因
+- 该行原图为**半角等宽宋体 ASCII**：每个字符占 17 px 格栅，墨迹宽 170 px / 10 字 = 17。
+- `FontSampler._estimate_cell_width` 旧判据串有问题：
+  1. 先用**列投影 runs** 要求 `len(runs) ≥ 3`：扫描模糊下字间只剩 1 px 缝，clean 后全并成一段 → 提前 `return 0.0`。
+  2. 之后取高字左缘间隔 `gaps = [16,16,18,18,17,35,35]`（`mH` 粘连成一个连通域 → `35` = 2 格），再算 `median=25.5` 与 `spread/cell=0.52 > 0.42` → 判为比例字体。
+  3. 于是 `cell_width=0`，`_match_fonts` 的 `halfwidth_cjk` 分支（依赖 `cell_width > 4`）不启用，没有 Songti 先验，落到 Baskerville。
+- 同类行 `169cm`/`58kg` 因未被粘连侥幸通过，但 `130/90mmHg` 必挂。
+
+### 24.3 改动（`app/font_sampler.py::_estimate_cell_width`）
+- 删掉「列投影 runs 数量」前置门槛，直接走连通域字形框（`area ≥ 12, bh ≥ 5`）；`body_h` 取字高 p90，`tall = bh ≥ 0.72·body_h`。
+- 间隔序列改为**整数倍格栅拟合**：候选 cell 为每个 gap 的 `g/k`（k=1..4，且 `0.35·body_h ≤ c ≤ 2.4·body_h`），
+  - 要求至少 **2 个单格 gap**（防止整行近似全粘连时把 2 倍格当一格）；
+  - 每个 gap 取 `k=round(g/c)`，误差 `|g-k·c|/c` 需 **max ≤ 0.18 且 mean ≤ 0.09**；
+  - 以 `mean + 0.5·max` 选最优，cell 用 `mean(g/k)` 精修（多格 gap 平均掉 ±1 px 舍入）。
+- `_is_halfwidth_line` 的 `ink_w/n` 35% 交叉校验保持不变。
+- 未改字体匹配/渲染端：`cell_width` 一旦正确输出，`_match_fonts` 的 `halfwidth_cjk` 分支自动生效（宋体先验 +0.03、只保留 CJK 字体候选），渲染走 `_draw_cell_line` 格栅（`cell_width=17.14`）。
+- 说明：旧判据（median ± spread）对 1px 缝敏感是系统性缺陷，不是阈值松紧问题；新判据对比例字体（Times/Baskerville/Arial/Georgia/Charter）在清晰与模糊+膨胀样本上仍全部拒绝（`0.0`）。
+
+### 24.4 验证
+- 真实会话 `temp/7d46c959-…`（1322×1737）：
+  - `130/90mmHg`：`cell 17.14`、`font_size 36→37`、最佳 `Songti 0.76`（原 Baskerville 0.744）；`applied cell_width=17.14, ink_shift=[10,2]`。
+  - `169cm`：`cell 16.0`、`Songti 0.78`；`58kg`：`cell 17.33`、`Songti 0.701`。
+  - 端到端替换（改字为 `135/85mmHg` / `170cm` / `60kg`）对比图 `/tmp/cmp_diff3.png`：墨迹框 `x=[344,510] y=[704,734]` vs 原 `[343,512][704,735]`，数字高度 23–24、格宽 16–17 吻合；`169cm→170cm` 宽 77 vs 85（同为 5 字，末位 m 略窄，属字体近似）。
+  - 整表回归（`/api/auto-detect` 44 框 + `/api/analyze-text` 分批）：只有这 3 个纯 ASCII 行为半角等宽，其余 41 个中文框 `cell_width=0`、`Songti` 不受影响。
+- 字体匹配不再落到 Baskerville；`sample()` 返回 `cell_width`、`applied.cell_width` 均正确。
+
+### 24.5 测试
+- `tests/test_font_state.py` 新增：
+  - `test_cell_width_detects_merged_blurred_monospace_line`（Menlo 26px + 高斯 0.6 + 3px 膨胀 → 旧算法 0、新算法 ≈15.7）；
+  - `test_cell_width_blurred_proportional_stays_rejected`（Times/Baskerville/Arial 同条件仍 0）。
+- `pytest -q` **126 passed**。
+- 已知残留：`58kg` 的 `g` 降部会让 `body_h` 偏大（32）但 `cell` 仍检出 17.33，正常；`130/90mmHg` 采样 `text` 字段仍为 `None`（OCR 走 `ocr_hint`），不影响。
