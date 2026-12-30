@@ -985,7 +985,11 @@
       ? `"${fam}", ${CJK_STACK}`
       : CJK_STACK);
     ctxText.font = `${style}${weightCss} ${fs}px ${fontStack(p.font_family)}`;
-    ctxText.textBaseline = 'top';
+    // Draw on the alphabetic baseline: the ink metrics returned by
+    // measureText (actualBoundingBox*) are defined against this baseline, so
+    // the preview can be placed by its INK box exactly like the backend
+    // renderer (text_overlay ink_bbox) instead of guessing from em boxes.
+    ctxText.textBaseline = 'alphabetic';
     ctxText.textAlign = 'left';
     ctxText.lineJoin = 'round';
 
@@ -1011,9 +1015,9 @@
     if (autoFit && boxW && boxH && boxW > 4 && boxH > 4) {
       const scaleW = boxW * 0.95 / Math.max(1, maxW || 1);
       const scaleH = boxH * 0.95 / Math.max(1, blockH || 1);
-      // Cap growth at 5% (mirrors add_text cap): OCR boxes carry padding, so
+      // Cap growth at 2% (mirrors add_text cap): OCR boxes carry padding, so
       // filling the whole box would render larger than the original text.
-      const k = Math.min(scaleW, scaleH, 1.05);
+      const k = Math.min(scaleW, scaleH, 1.02);
       if (k < 0.995 || k > 1.005) {
         effFs = Math.max(4, fs * k);
         ctxText.font = `${style}${weightCss} ${effFs}px ${fontStack(p.font_family)}`;
@@ -1064,35 +1068,6 @@
     const lineHfinal = effFs * (+p.line_height || 1.2);
     const spacingFinal = spacing * (effFs / Math.max(1, fs));
 
-    // origin: centered vertically in the box, aligned horizontally
-    let baseX = (p.x || 0) * sc;
-    let baseY = (p.y || 0) * sc;
-    if (rg && rg.box && autoFit) {
-      // Mirror the backend's ink alignment (text_overlay ink_bbox): OCR
-      // boxes carry left padding, the sampler's bbox is the real ink
-      // extent, so the replacement must start at the ink's left edge or it
-      // appears shifted up-left of the original glyphs.
-      let inkInset = 0;
-      const sb = rg.sample && rg.sample.bbox;
-      if (sb && sb.length === 4 && +sb[0] > 0) {
-        const b0 = rg.box[0], bwBox = rg.box[2] - rg.box[0];
-        if (+sb[0] >= b0 - 6 && +sb[0] <= b0 + Math.max(4, 0.35 * bwBox)) {
-          inkInset = +sb[0] - b0;
-        }
-      }
-      baseX = (rg.box[0] + inkInset) * sc;
-      baseY = rg.box[1] * sc + Math.max(0, (boxH - blockH) / 2);
-    } else if (rg && rg.box && !autoFit) {
-      const px = Number.isFinite(+p.x) ? +p.x : rg.box[0];
-      const py = Number.isFinite(+p.y) ? +p.y : rg.box[1];
-      baseX = px * sc;
-      baseY = py * sc;
-    }
-
-    // Width measured at the effective font size (and squeezed width).
-    const effRatio = effFs / Math.max(1, fs);
-    const lineW = (ln) => measure(ln) * effRatio;   // un-squeezed canvas width
-
     // Fixed-advance grid mirror (text_overlay._draw_cell_line): when the
     // original line used half-width roman glyphs, lay characters out on a
     // fixed cell grid (px, scaled to canvas) and condense ONLY over-wide
@@ -1102,6 +1077,111 @@
       cellPx = (+p.cell_width) * sc;
     }
     if (cellPx > 0) squeeze = 1;
+
+    // Width measured at the effective font size (and squeezed width).
+    const measureFinal = (ln) => {
+      if (!spacingFinal) return ctxText.measureText(ln).width;
+      let w = 0;
+      for (const ch of ln) w += ctxText.measureText(ch).width + spacingFinal;
+      return Math.max(0, w - spacingFinal);
+    };
+    const lineW = (ln) => measureFinal(ln);   // un-squeezed canvas width
+
+    // Ink metrics of the whole block at the final font size, relative to the
+    // draw origin on the alphabetic baseline (top/bottom are negative/positive
+    // offsets from the baseline).  Mirrors the backend's layer.getbbox() used
+    // for ink alignment — the old code centred the 1.2em em-block in the box,
+    // which left the preview a few px up-left of the original glyphs.
+    const inkMetrics = () => {
+      let left = 0, right = 0, top = 0, bottom = 0;
+      lines.forEach((ln, i) => {
+        if (!ln) return;
+        const yoff = i * lineHfinal;
+        if (cellPx > 0) {
+          let asc = 0, desc = 0;
+          for (const ch of ln) {
+            const cm = ctxText.measureText(ch);
+            asc = Math.max(asc, cm.actualBoundingBoxAscent || 0);
+            desc = Math.max(desc, cm.actualBoundingBoxDescent || 0);
+          }
+          right = Math.max(right, ln.length * cellPx);
+          top = Math.min(top, -asc + yoff);
+          bottom = Math.max(bottom, desc + yoff);
+          return;
+        }
+        if (spacingFinal) {
+          let cx = 0, asc = 0, desc = 0, firstLeft = 0, first = true;
+          for (const ch of ln) {
+            const cm = ctxText.measureText(ch);
+            const l = -(cm.actualBoundingBoxLeft || 0);
+            const r = (cm.actualBoundingBoxRight || cm.width || 0);
+            if (first) { firstLeft = l; first = false; }
+            asc = Math.max(asc, cm.actualBoundingBoxAscent || 0);
+            desc = Math.max(desc, cm.actualBoundingBoxDescent || 0);
+            right = Math.max(right, cx + r);
+            cx += cm.width + spacingFinal;
+          }
+          left = Math.min(left, firstLeft);
+          top = Math.min(top, -asc + yoff);
+          bottom = Math.max(bottom, desc + yoff);
+          return;
+        }
+        const m = ctxText.measureText(ln);
+        left = Math.min(left, -(m.actualBoundingBoxLeft || 0));
+        right = Math.max(right, (m.actualBoundingBoxRight || m.width || 0));
+        top = Math.min(top, -(m.actualBoundingBoxAscent || 0) + yoff);
+        bottom = Math.max(bottom, (m.actualBoundingBoxDescent || 0) + yoff);
+      });
+      return { left, right, top, bottom, w: Math.max(1, right - left) };
+    };
+    const ink = inkMetrics();
+
+    // Origin placement.  baseX = x of the text origin (left edge of the
+    // glyph run), baseY = alphabetic baseline, both in canvas pixels.
+    let baseX = (p.x || 0) * sc - ink.left;
+    let baseY = (p.y || 0) * sc - ink.top;
+    let inkAnchorX = baseX + ink.left;   // ink left edge, for squeezing
+    if (rg && rg.box && autoFit) {
+      // Mirror the backend's ink alignment (text_overlay ink_bbox): the
+      // sampler's bbox is the original glyph extent; OCR boxes carry padding
+      // (often 10–17 px on the left), so aligning the rendered INK box to it
+      // puts the preview exactly on top of the original text.  Vertical is
+      // always centred on the original ink centre.
+      let ib = null;
+      const sb = rg.sample && rg.sample.bbox;
+      if (sb && sb.length === 4) {
+        const bx0 = rg.box[0], by0 = rg.box[1], bx1 = rg.box[2], by1 = rg.box[3];
+        const ix0 = +sb[0], iy0 = +sb[1], ix1 = +sb[2], iy1 = +sb[3];
+        const bwBox = bx1 - bx0, bhBox = by1 - by0;
+        if (ix1 > ix0 && iy1 > iy0
+            && ix0 >= bx0 - 8 && ix0 <= bx0 + Math.max(4, 0.35 * bwBox)
+            && iy0 >= by0 - 8 && iy0 <= by0 + Math.max(4, 0.35 * bhBox)
+            && ix1 <= bx1 + 8 && iy1 <= by1 + 8) {
+          ib = [ix0, iy0, ix1, iy1];
+        }
+      }
+      if (ib) {
+        if (p.align === 'center') {
+          baseX = (ib[0] + ib[2]) / 2 * sc - (ink.left + ink.right) / 2;
+        } else if (p.align === 'right') {
+          baseX = ib[2] * sc - ink.right;
+        } else {
+          baseX = ib[0] * sc - ink.left;
+        }
+        baseY = (ib[1] + ib[3]) / 2 * sc - (ink.top + ink.bottom) / 2;
+      } else {
+        // No ink box: ink starts at the box left, centred vertically in box.
+        baseX = rg.box[0] * sc - ink.left;
+        baseY = (rg.box[1] + rg.box[3]) / 2 * sc - (ink.top + ink.bottom) / 2;
+      }
+      inkAnchorX = baseX + ink.left;
+    } else if (rg && rg.box && !autoFit) {
+      const px = Number.isFinite(+p.x) ? +p.x : rg.box[0];
+      const py = Number.isFinite(+p.y) ? +p.y : rg.box[1];
+      baseX = px * sc - ink.left;
+      baseY = py * sc - ink.top;
+      inkAnchorX = px * sc;
+    }
 
     // Edge softening mirror (text_overlay.py edge_soften): scans have soft
     // ink edges (solid_frac 0.1–0.3), crisp digital art ≈ 0.45+.
@@ -1128,21 +1208,21 @@
       ctxText.save();
       if (softenPx > 0.05) ctxText.filter = `blur(${softenPx.toFixed(2)}px)`;
       if (squeeze < 0.999) {
-        // Horizontal condensing around the block's left edge — mirrors the
+        // Horizontal condensing around the ink's left edge — mirrors the
         // LANCZOS squeeze applied to the rendered text layer in text_overlay.
-        ctxText.translate(baseX, 0);
+        ctxText.translate(inkAnchorX, 0);
         ctxText.scale(squeeze, 1);
-        ctxText.translate(-baseX, 0);
+        ctxText.translate(-inkAnchorX, 0);
       }
       if (Math.abs(p.rotation || 0) >= 0.05) {
-        const cx = baseX + Math.max(maxW / 2, 4);
-        const cy = baseY + Math.max(blockH / 2, 4);
+        const cx = inkAnchorX + Math.max(ink.w / 2, 4);
+        const cy = baseY + (ink.top + ink.bottom) / 2;
         ctxText.translate(cx, cy);
         ctxText.rotate((p.rotation || 0) * Math.PI / 180);
         ctxText.translate(-cx, -cy);
       }
       const sqInv = squeeze < 0.999 ? squeeze : 1;
-      const alignW = boxW || maxW;
+      const alignW = ink.w;
       lines.forEach((ln, i) => {
         let x = baseX + sx;
         // Alignment offsets are computed in the pre-squeeze space (the
@@ -1208,11 +1288,11 @@
       const scaleBack = Math.max(1, fs) / Math.max(1, effFs);
       const sqInvD = squeeze < 0.999 ? squeeze : 1;
       if (sqInvD < 1) {
-        ctxText.translate(baseX, 0);
+        ctxText.translate(inkAnchorX, 0);
         ctxText.scale(sqInvD, 1);
-        ctxText.translate(-baseX, 0);
+        ctxText.translate(-inkAnchorX, 0);
       }
-      const alignW = boxW || maxW;
+      const alignW = ink.w;
       lines.forEach((ln, i) => {
         const lw = lineW(ln);
         let x = baseX;
@@ -1220,11 +1300,11 @@
         if (p.align === 'right' && alignW) x += alignW / sqInvD - lw;
         const y = baseY + i * lineHfinal;
         if (p.underline) {
-          const uy = y + effFs * 1.02;
+          const uy = y + effFs * 0.12;
           ctxText.beginPath(); ctxText.moveTo(x, uy); ctxText.lineTo(x + lw, uy); ctxText.stroke();
         }
         if (p.strikethrough) {
-          const sy2 = y + effFs * 0.56;
+          const sy2 = y - effFs * 0.30;
           ctxText.beginPath(); ctxText.moveTo(x, sy2); ctxText.lineTo(x + lw, sy2); ctxText.stroke();
         }
       });

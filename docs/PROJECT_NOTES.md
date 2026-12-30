@@ -690,3 +690,26 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
   - 截图标题：`dL` 由 -1 → +3（采样器 `bbox` 左缘 109 比真实墨迹 106 严 3 px），垂直 0。
 - 端到端 Flask 5001 已重启并验证 `/api/upload`、`/api/replace-region`（`temp/b00dfacd-…`、`temp/1a58dd11-…`），对比图 `/tmp/ui-shots/e2e/{title_cmp2,xingbie_cmp,tijian_cmp}.png`。
 - 已知残留：① 同文替换时新字宽度略窄（字体近似，最大 `30岁` 57 vs 70 px、`体检时间…` 273 vs 308 px）；② `130/90mmHg` 仍判 `Baskerville`；③ 前端字体卡片仍把 NCC 分数显示为百分比（建议改文案为「相似度」）。
+
+---
+
+## 22. 实时预览按原墨迹框对齐（2026-12-30）
+
+### 22.1 现象
+- 用户截图：选区「陕西安康」（box [336,369,489,419]，采样 ink bbox [346,378,479,409]）在「原图」视图下，粉色预览文字与原字**重影且整体偏左上**（按模板匹配把截图映射回原图坐标：预览墨迹左上角约 (340.6,371.8)，原字墨迹 (346,378)，即左移约 5.5 px、上移约 6 px，且字号偏大）。
+- 根因：上一节只修了**后端最终渲染**的墨迹对齐，`workspace.js::renderPreview` 的实时预览仍是近似定位——水平只加了 `inkInset`（且依赖 sample.bbox 的粗略判断），垂直用 1.2em 行高块在 OCR 框内居中，字号 auto-fit 上限还是 1.05（后端已收到 1.02）；另外 `lineW` 存在 `measure()` 已按 effFs 测量又乘 `effRatio` 的双重缩放。预览叠在原图上对比时任何几像素误差都会被放大成「位置明显不对」。
+
+### 22.2 改动（`app/static/js/workspace.js::renderPreview`）
+- 预览改为**字母基线绘制**（`textBaseline='alphabetic'`），用 `measureText` 的 `actualBoundingBoxLeft/Right/Ascent/Descent` 计算整块文本的真实墨迹盒 `ink = {left,right,top,bottom,w}`（支持多行、字距、半角等宽 cell 网格）。
+- 定位改为墨迹盒对齐，与后端 `text_overlay ink_bbox` 一致：
+  - 有合法 `rg.sample.bbox`（中心在框附近、范围不越界）时：左对齐 → 墨迹左缘 = bbox[0]；居中/右对齐按中心/右缘；垂直始终让墨迹中心 = 原墨迹中心。
+  - 无 bbox 回退：墨迹左缘贴 OCR 框左边、垂直在框内居中（镜像后端无 ink_bbox 的行为）。
+  - 手动定位（auto-fit 关）：以 props.x/y 为墨迹左上角。
+- auto-fit 字号增长上限 1.05 → 1.02，与后端 `add_text` 一致。
+- 挤压（squeeze）锚点改为墨迹左/中/右缘；旋转中心、下划线/删除线（改为基线下方 0.12em / 基线以上 0.30em）、阴影 pass 均随新原点调整；`lineW` 改为直接按最终字号测量（修掉双重缩放）。
+- `app/templates/index.html`：`workspace.js?v=20261230-ink` 避免浏览器继续用缓存旧脚本。
+- 测试：新增 `tests/js/test_preview_ink_align.js`（10 项：基线绘制、墨迹左缘/中心对齐原 bbox、无 bbox 回退、居中对齐、旋转+下划线+删除线+阴影不报错），`node tests/js/test_workspace_view_preview.js` 全过；`pytest -q` 124 passed。
+
+### 22.3 验证
+- 用户会话 `temp/4745880e-…`（1322×1737，含「陕西安康」）：后端 `/api/replace-region` 最终渲染 dL=+1 px、dT=0、字高 31 vs 原 30（宽 127 vs 132）；预览按 JS 公式算得墨迹左缘 = 346·sc、墨迹中心 = 393.5·sc（与 bbox 完全一致）。
+- 说明：Edge 无头在本机沙箱内无法启动，未能真实截图复测；按 `measureText` 墨迹度量推导 + Node 单测验证。Flask 5001 已重启（任务 mNh0t4）。
