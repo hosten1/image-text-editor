@@ -113,6 +113,7 @@ class TextOverlay:
         target_core_h: Optional[float] = None,
         edge_soften: Optional[float] = None,
         cell_width: Optional[float] = None,
+        ink_bbox: Optional[Tuple[int, int, int, int]] = None,
     ):
         """
         Render text onto the source image and save to output_path.
@@ -121,6 +122,15 @@ class TextOverlay:
         automatically scaled so the rendered text fills that area
         (and `x`, `y` are overridden to the bbox top-left). This is
         the "adapt to masked area" mode.
+
+        `ink_bbox` (x0, y0, x1, y1) is the ORIGINAL text's ink bounding box
+        (from the sampler, image coordinates).  OCR boxes carry padding
+        around the glyphs — often 10–17 px on the left — so drawing at the
+        box origin pushes every replacement up-left of where the original
+        sat.  When `ink_bbox` is given the rendered layer is translated so
+        its own ink box lines up with the original ink: left edge for
+        `align="left"`, centre for "center", right edge for "right", and
+        vertical centre always.  Applied only in fit mode (auto-fit).
 
         Extended typography options mirror the browser preview:
         `weight` (CSS 100..900), `underline`, `strikethrough`,
@@ -423,6 +433,49 @@ class TextOverlay:
             layer = layer.rotate(-rot, resample=Image.BICUBIC, expand=False,
                                  center=(layer.size[0] / 2.0, layer.size[1] / 2.0))
 
+        # ── 4b) Align rendered ink to the original ink box ────
+        # OCR boxes are padded (typically 8–17 px on the left, a few px on
+        # top), and the sampled font is rarely metric-identical, so drawing
+        # at the box origin leaves the replacement visibly up-left of the
+        # original glyphs.  Translate the whole layer so the rendered ink
+        # box lands on the original ink box measured by the sampler.
+        ink_shift = [0, 0]
+        if fit_bbox and text and ink_bbox and len(ink_bbox) == 4:
+            try:
+                bb = layer.getbbox()
+                if bb:
+                    rx0, ry0 = bb[0] - pad, bb[1] - pad
+                    rx1, ry1 = bb[2] - pad, bb[3] - pad
+                    ix0, iy0, ix1, iy1 = [float(v) for v in ink_bbox]
+                    if ix1 > ix0 and iy1 > iy0:
+                        if align == "center":
+                            dx = (ix0 + ix1) / 2.0 - (rx0 + rx1) / 2.0
+                        elif align == "right":
+                            dx = ix1 - rx1
+                        else:
+                            dx = ix0 - rx0
+                        dy = (iy0 + iy1) / 2.0 - (ry0 + ry1) / 2.0
+                        # Sanity clamp: a bogus ink box must not fling the
+                        # text across the image.  Real corrections are the
+                        # box padding (≤ ~25 px); allow up to 35 % of the box.
+                        bw_f = float(max(1, fit_bbox[2] - fit_bbox[0]))
+                        bh_f = float(max(1, fit_bbox[3] - fit_bbox[1]))
+                        mx = max(8.0, 0.35 * bw_f)
+                        my = max(6.0, 0.35 * bh_f)
+                        dx = max(-mx, min(mx, dx))
+                        dy = max(-my, min(my, dy))
+                        idx, idy = int(round(dx)), int(round(dy))
+                        if idx or idy:
+                            shifted = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+                            shifted.paste(layer, (idx, idy))
+                            layer = shifted
+                            ink_shift = [idx, idy]
+                            log.info("Ink align shift → (%+d,%+d) "
+                                     "(orig ink x=%d y=%d..%d)", idx, idy,
+                                     int(ix0), int(iy0), int(iy1))
+            except Exception as e:
+                log.debug("ink alignment failed: %s", e)
+
         # ── 5) Composite (crop back the padding) ──────────────
         canvas_layer = layer.crop((pad, pad, pad + base.size[0], pad + base.size[1]))
         out = Image.alpha_composite(base, canvas_layer)
@@ -437,6 +490,7 @@ class TextOverlay:
                 "squeeze": round(float(squeeze), 3),
                 "cell_width": round(float(cell_use), 2),
                 "position": [int(round(x)), int(round(y))],
+                "ink_shift": ink_shift,
             }
         except Exception:
             return {}

@@ -655,3 +655,38 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 - 端到端：上传 → 自动转正 `-1.38°` → `/api/auto-detect` 4.96 s（旧约 2.0 s）、`method=localocr`、44 区域 → `/api/replace-region` 替换 `罗永艳→张三`(Songti 33)、`130/90mmHg→120/80mmHg`(Baskerville 34)、标题 `第三→第二人民医院`(STHeiti Medium 45) 均正常。
 - 测试：新增 `tests/test_local_ocr.py` 6 项（默认配置指向 `models/rapidocr`、环境变量覆盖、新引擎可用且旧包已卸载、输出归一化/空结果、无引擎时返回空）；`pytest -q` **119 passed**；`node tests/js/test_workspace_view_preview.js` 全过。Flask 已重启（5001）。
 - 性能备注：medium 比 v4 慢约 2.6 s/张；如需更快可设 `OCR_MODEL_TYPE=small`（仍 PP-OCRv6）。
+
+---
+
+## 21. 字体匹配修复 + 替换文字按原墨迹框对齐（2026-12-30）
+
+### 21.1 现象
+- 截图（ModelScope 页面，566×558）标题 `RapidOCR` 替换后被判成 `Andale Mono`（等宽体），粗细、字宽都明显不像；体检表 44 个区域里 `性别/联系电话/无/2、本体检报告…` 等 CJK 标签被判成 `STHeiti Light` / `ヒラギノ角ゴシック`。
+- 替换后的文字整体比原字**偏左上**：体检表实测 6 个区域新墨迹左边缘比原墨迹左移 9–14 px（`性别 -9 / 女 -14 / 姓名 -11 / 无 -14 / 体检时间 -6 / 32岁 -14`），垂直方向偏差仅 0–1 px。
+
+### 21.2 根因
+- 字体候选：`LATIN_FONT_CANDIDATES` 缺 SFNS/Geneva/Serif 等系统无衬线；名字比较用 `name.strip().lower()` 对 `"Helvetica Neue"` 这类带空格键匹配不到；粗体行（`weight>=600`）仍用 Regular 字面比对，逐字滑窗 NCC 对等宽体有偏好（Andale Mono 0.737 胜出）。
+- 位置：`add_text` fit 模式以 OCR 框左上角为绘制原点、水平左对齐，而 OCR 框在墨迹左侧有 8–17 px padding（采样器实测 `bbox` 才是真实墨迹框），新字墨迹从框左边 +1~3 px 起画 → 整行左移一个 padding 宽度；垂直本来按框居中，所以只「偏左」，字宽略窄时观感像偏左上。
+
+### 21.3 改动
+- `app/font_sampler.py`
+  - `LATIN_FONT_CANDIDATES` 扩充：Times/Georgia/Palatino/Baskerville/Garamond/Cambria 等衬线、Arial/Helvetica/Helvetica Neue/Verdana/Calibri/Avenir/Avenir Next/SFNS/SFNSRounded/Geneva/LucidaGrande/Seravek/PTSans/Futura/GillSans/Optima/DIN Alternate Bold 等无衬线、Hiragino Sans GB/STHeiti/Songti/PingFang SC 及等宽族；`_latin_candidates_lower` 改为去空格小写集合，`_collect` 里 `norm = name.replace(" ","").lower()` 归一。
+  - 拉丁粗体行（`is_bold = weight>=600`）用 `_face_index(..., bold=is_bold)` 选 Bold 字面，并把 `"X Bold"` 这类映射键（去掉 `Bold` 后在候选集里）加入 `bold_extra`；非等宽场景排除 `_MONO_FONT_HINTS`（mono/courier/menlo/monaco/andale/consolas/inconsolata/lucida console），避免等宽体抢拉丁行。
+  - CJK 与半角 CJK-ASCII 分支保持 `bold=False`（用 Bold 字面会把 `性别/联系电话/无` 等短标签误判成 STHeiti Light / 日文 Gothic）。
+  - `_face_index` 的粗体评分：含 `bold` +4、black/heavy/w6/medium +3、其余 −2（`HelveticaNeue` 稳定选 Bold 而非 Medium）。
+- `app/text_overlay.py::add_text` 新增参数 `ink_bbox=(x0,y0,x1,y1)`（原字墨迹框，图像坐标）
+  - fit 模式下在旋转后、合成前取图层 `getbbox()`，平移整个图层使新墨迹对齐原墨迹：`align="left"` 对齐左边缘、`center` 对齐中心、`right` 对齐右边缘，垂直始终对齐墨迹中心；位移按框尺寸限幅（±max(8, 0.35×框宽) / ±max(6, 0.35×框高)），防止异常 bbox 把文字甩飞；返回 `ink_shift` 并记日志。手动模式（无 `fit_bbox`）不生效。
+- `app/app.py`
+  - `/api/replace-region`：校验采样器 `bbox` 合法且中心落在框附近后作为 `ink_bbox` 传给渲染，`applied.ink_bbox / applied.ink_shift` 回传前端。
+  - `/api/replace-all` 同样传 `ink_bbox`；`/api/add-text` 支持可选 `ink_bbox` 入参透传。
+- `app/static/js/workspace.js::renderPreview`：实时预览同步后端墨迹对齐——`baseX` 加上 `rg.sample.bbox[0] - rg.box[0]`（限幅 0–35% 框宽），否则应用前预览仍停在框左边。
+- 测试：新增 `tests/test_ink_align.py` 5 项（有/无 ink_bbox、越界限幅、手动模式忽略、`/api/replace-region` 透传并右移），`pytest -q` **124 passed**；`node --check app/static/js/workspace.js` 通过。
+
+### 21.4 验证
+- 截图标题 `RapidOCR`：候选从 `Andale Mono 0.737` 变为 `DIN Alternate Bold 0.752 / SFNSRounded 0.747 / SFNS 0.746 / STHeiti Medium 0.744 / DIN Condensed Bold 0.742 / Geneva 0.731`（近似平局，DIN Alternate Bold 观感最接近原图粗无衬线；SFNS 为可变字体，PIL 不支持 `set_variation_by_name`，选中会画成 Regular 偏细，故未加先验）。
+- 真实体检表回归（44 区域）：42 `Songti` + 1 `STHeiti Medium`（标题）+ 1 `Baskerville`（`130/90mmHg`，历史已知），CJK 标签不再误判。
+- 墨迹对齐（体检表 6 区域，同文替换，以去字背景为参照测墨迹框）：
+  - 左边缘偏差 `dL`：`-9/-14/-11/-14/-6/-14` → **`+1/+3/+2/+2/+4/+2`**；上边缘 `dT`：0~+1 → 0~-1；右边缘仍因替换字体略窄短 2~31 px（`体检时间：2026年12月24日` OCR 文本无空格，原图有空格，属预期）。
+  - 截图标题：`dL` 由 -1 → +3（采样器 `bbox` 左缘 109 比真实墨迹 106 严 3 px），垂直 0。
+- 端到端 Flask 5001 已重启并验证 `/api/upload`、`/api/replace-region`（`temp/b00dfacd-…`、`temp/1a58dd11-…`），对比图 `/tmp/ui-shots/e2e/{title_cmp2,xingbie_cmp,tijian_cmp}.png`。
+- 已知残留：① 同文替换时新字宽度略窄（字体近似，最大 `32岁` 57 vs 70 px、`体检时间…` 273 vs 308 px）；② `130/90mmHg` 仍判 `Baskerville`；③ 前端字体卡片仍把 NCC 分数显示为百分比（建议改文案为「相似度」）。

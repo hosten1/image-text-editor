@@ -1068,7 +1068,19 @@
     let baseX = (p.x || 0) * sc;
     let baseY = (p.y || 0) * sc;
     if (rg && rg.box && autoFit) {
-      baseX = rg.box[0] * sc;
+      // Mirror the backend's ink alignment (text_overlay ink_bbox): OCR
+      // boxes carry left padding, the sampler's bbox is the real ink
+      // extent, so the replacement must start at the ink's left edge or it
+      // appears shifted up-left of the original glyphs.
+      let inkInset = 0;
+      const sb = rg.sample && rg.sample.bbox;
+      if (sb && sb.length === 4 && +sb[0] > 0) {
+        const b0 = rg.box[0], bwBox = rg.box[2] - rg.box[0];
+        if (+sb[0] >= b0 - 6 && +sb[0] <= b0 + Math.max(4, 0.35 * bwBox)) {
+          inkInset = +sb[0] - b0;
+        }
+      }
+      baseX = (rg.box[0] + inkInset) * sc;
       baseY = rg.box[1] * sc + Math.max(0, (boxH - blockH) / 2);
     } else if (rg && rg.box && !autoFit) {
       const px = Number.isFinite(+p.x) ? +p.x : rg.box[0];

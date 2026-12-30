@@ -346,6 +346,17 @@ def add_text():
     else:
         fit_bbox = None
 
+    # Optional original-ink box: [x0, y0, x1, y1] — the renderer aligns the
+    # drawn glyphs' ink to it instead of the padded OCR box corner.
+    ink_bbox = data.get("ink_bbox")
+    if ink_bbox and isinstance(ink_bbox, list) and len(ink_bbox) == 4:
+        try:
+            ink_bbox = tuple(int(round(float(v))) for v in ink_bbox)
+        except (TypeError, ValueError):
+            ink_bbox = None
+    else:
+        ink_bbox = None
+
     out_path = sess / "with_text.png"
     rendered = {}
     try:
@@ -377,6 +388,7 @@ def add_text():
             target_core_h=data.get("target_core_h"),
             edge_soften=data.get("edge_soften"),
             cell_width=data.get("cell_width"),
+            ink_bbox=ink_bbox,
         ) or {}
     except Exception as e:
         log.error("Text overlay error: %s", e)
@@ -1042,6 +1054,9 @@ def auto_replace():
                 shadow      = shadow,
                 box_width   = bw,
                 box_height  = bh,
+                ink_bbox    = (tuple(int(round(float(v))) for v in sample["bbox"])
+                               if sample and sample.get("bbox")
+                               and len(sample["bbox"]) == 4 else None),
             )
             blender.blend(
                 base_path        = current_base,
@@ -1227,6 +1242,24 @@ def replace_region():
         "opacity": float(style_in.get("opacity", 1.0)),
     }
 
+    # Original ink box (glyph extent without the OCR box padding).  The
+    # renderer aligns the replacement's own ink to it so the new text lands
+    # where the old glyphs sat instead of at the padded box corner.
+    ink_bbox = None
+    try:
+        sb = sample.get("bbox")
+        if sb and len(sb) == 4:
+            ix0, iy0, ix1, iy1 = [int(round(float(v))) for v in sb]
+            if (ix1 > ix0 and iy1 > iy0 and ix0 >= 0 and iy0 >= 0
+                    and ix1 <= W and iy1 <= H
+                    and x0 - 12 <= (ix0 + ix1) / 2 <= x1 + 12
+                    and y0 - 12 <= (iy0 + iy1) / 2 <= y1 + 12):
+                ink_bbox = (ix0, iy0, ix1, iy1)
+    except (TypeError, ValueError):
+        ink_bbox = None
+    if ink_bbox:
+        applied["ink_bbox"] = list(ink_bbox)
+
     auto_fit = bool(data.get("auto_fit", True))
     out_path = sess / (data.get("save_stage") or "result.png")
 
@@ -1309,6 +1342,7 @@ def replace_region():
             edge_soften=edge_soften,
             cell_width=(sample.get("cell_width")
                         if auto_fit else None),
+            ink_bbox=(ink_bbox if auto_fit else None),
         ) or {}
     except Exception as e:
         log.error("replace-region render failed: %s", e)
@@ -1322,6 +1356,8 @@ def replace_region():
         applied["squeeze"] = float(rendered["squeeze"])
     if rendered.get("cell_width"):
         applied["cell_width"] = float(rendered["cell_width"])
+    if rendered.get("ink_shift"):
+        applied["ink_shift"] = rendered["ink_shift"]
     if sample.get("actual_core_h"):
         applied["actual_core_h"] = sample.get("actual_core_h")
     if edge_soften:
