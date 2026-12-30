@@ -1710,8 +1710,10 @@ class FontSampler:
             if " gb" in nm or "gb " in nm:
                 sc += 4
             if bold:
-                if any(k in nm for k in ("bold", "black", "heavy", "w6", "medium")):
+                if "bold" in nm:
                     sc += 4
+                elif any(k in nm for k in ("black", "heavy", "w6", "medium")):
+                    sc += 3
                 else:
                     sc -= 2
             else:
@@ -1730,14 +1732,31 @@ class FontSampler:
     # Curated Latin candidates: the macOS font dir has 300+ faces, most of
     # them display / script / non-Latin faces that are never printed form
     # text.  Restricting the Latin search to common document faces keeps the
-    # slide template matching fast and avoids absurd winners.
+    # slide template matching fast and avoids absurd winners.  Names are
+    # compared with spaces/case stripped, so "Helvetica Neue" matches the
+    # font-map key "HelveticaNeue".  CJK sans faces are listed too: on
+    # Chinese UIs / screenshots Latin runs are often drawn with the CJK
+    # face's Latin glyphs (PingFang / Hiragino / Heiti).
     LATIN_FONT_CANDIDATES = (
         "Times New Roman", "Times", "Georgia", "Palatino", "Baskerville",
         "Garamond", "Book Antiqua", "Cambria", "Constantia", "Iowan Old Style",
+        "Charter", "Rockwell", "PTSerif",
         "Arial", "Arial Narrow", "Helvetica", "Helvetica Neue", "Verdana",
         "Tahoma", "Trebuchet MS", "Calibri", "Avenir", "Avenir Next",
+        "Avenir Next Condensed", "SFNS", "SFNSRounded", "Geneva",
+        "LucidaGrande", "Seravek", "PTSans", "Futura", "GillSans", "Optima",
+        "Microsoft Sans Serif", "DIN Alternate Bold", "DIN Condensed Bold",
+        "Hiragino Sans GB", "STHeiti Medium", "STHeiti Light", "Songti",
+        "PingFang SC",
         "Courier New", "Menlo", "Monaco", "Andale Mono", "Courier",
+        "PTMono", "SFNSMono",
     )
+    # Families whose glyphs advance on a fixed grid — never a match for a
+    # proportional Latin line (the old whitelist let Andale Mono win a
+    # bold sans heading on a screenshot because per-glyph sliding NCC
+    # ignores advance widths).
+    _MONO_FONT_HINTS = ("mono", "courier", "menlo", "monaco", "andale",
+                        "consolas", "inconsolata", "lucida console")
 
     def _match_fonts(
         self,
@@ -1808,15 +1827,32 @@ class FontSampler:
         # fonts" of a cloud matcher) instead of Western serifs that merely
         # correlate on stroke shape (Baskerville / Georgia).
         halfwidth_cjk = (not has_cjk) and bool(cell_width and cell_width > 4)
+        is_bold = bool(weight is not None and int(weight) >= 600)
+        latin_set = self._latin_candidates_lower()
+        # Bold-specific map entries ("Arial Bold", "Verdana Bold" …) are
+        # separate families in the font map; offer them as candidates when
+        # the sampled weight is bold.
+        bold_extra = set()
+        if is_bold:
+            for nm in font_map:
+                low = nm.replace(" ", "").lower()
+                if low.endswith("bold") and low[:-4] in latin_set:
+                    bold_extra.add(low)
+        proportional = (not has_cjk) and not halfwidth_cjk
 
         def _collect(halfwidth: bool):
             out = []
             for name, path in font_map.items():
                 if any(k in name.lower() for k in skip):
                     continue
+                norm = name.replace(" ", "").lower()
                 if has_cjk:
                     # CJK text: only fonts that cover the characters can be
                     # the original face (usually 5–10 of 370 installed).
+                    # Always compare the regular face: on printed forms the
+                    # density-based weight estimate is noisy for short
+                    # labels, and a bold face render would make thin Songti
+                    # print lose to Heiti/Gothic regular faces.
                     idx = self._face_index(path, text, bold=False)
                 elif halfwidth:
                     # Must cover a Han char (CJK face) AND the Latin text.
@@ -1824,10 +1860,14 @@ class FontSampler:
                         continue
                     idx = self._face_index(path, text, bold=False)
                 else:
-                    exact = name.strip().lower()
-                    if exact not in self._latin_candidates_lower():
+                    if norm not in latin_set and norm not in bold_extra:
                         continue
-                    idx = self._face_index(path, text, bold=False)
+                    # Proportional line: fixed-advance faces can never be
+                    # the original (their 'i' occupies a full cell).
+                    if proportional and any(k in name.lower()
+                                            for k in self._MONO_FONT_HINTS):
+                        continue
+                    idx = self._face_index(path, text, bold=is_bold)
                 if idx is None:
                     continue
                 out.append((name, str(path), idx))
@@ -1862,7 +1902,6 @@ class FontSampler:
         # bold Heiti title stays STHeiti Medium and all 21 body regions
         # resolve to Songti instead of flipping between Heiti / Gothic /
         # Songti on near-ties (e.g. 身高 0.544 Songti vs 0.634 Heiti raw).
-        is_bold = bool(weight is not None and int(weight) >= 600)
         if has_cjk and scores:
             for item in scores:
                 nm = item["family"].lower()
@@ -1913,7 +1952,8 @@ class FontSampler:
     def _latin_candidates_lower(cls) -> set:
         cache = getattr(cls, "_latin_cands_cache", None)
         if cache is None:
-            cache = {s.lower() for s in cls.LATIN_FONT_CANDIDATES}
+            cache = {s.replace(" ", "").lower()
+                     for s in cls.LATIN_FONT_CANDIDATES}
             cls._latin_cands_cache = cache
         return cache
 
