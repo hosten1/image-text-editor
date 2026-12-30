@@ -29,6 +29,7 @@ function mkEl(id) {
 ['propModel', 'fontFamily'].forEach(id => { els[id].options = []; els[id].innerHTML = ''; });
 
 const draws = [];
+const loading = { calls: [], visible: false };
 // Realistic Songti-ish metrics: origin (baseline) at (0,0); ink 1 px inside
 // the advance on the left, ascent 8, descent 2, width 10 per glyph.
 const METRICS = { width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 9,
@@ -49,7 +50,9 @@ const sandbox = {
   AD: { boxes: [], ocr: [], boxOverlays: [] },
   t: (k, vars) => k + (vars ? JSON.stringify(vars) : ''),
   getLang: () => 'zh', onLangChange: () => {},
-  toast: () => {}, showLoading: () => {}, hideLoading: () => {},
+  toast: () => {},
+  showLoading: (m) => { loading.calls.push(m); loading.visible = true; },
+  hideLoading: () => { loading.visible = false; },
   loadImageToCanvas: async () => {}, resizeCanvases: () => {}, applyZoom: () => {}, reloadBase: () => {},
   cvBase: mkEl('cvBase'), ctxBase: { drawImage() {}, clearRect() {} },
   cvMask: mkEl('cvMask'), ctxMask: { clearRect() {}, getImageData: () => ({ data: [] }) },
@@ -63,7 +66,15 @@ const sandbox = {
   },
   handleFileSelect: () => {}, clearMask: () => {}, setTool: () => {},
   getCanvasPos: () => [0, 0], _esc: s => s,
-  fetch: async () => { throw new Error('no fetch'); },
+  fetch: async (url) => {
+    if (String(url).includes('/api/auto-detect')) {
+      return { ok: true, json: async () => ({ boxes: [[10, 10, 100, 40]], ocr: ['旧字'], mask_url: '/m.png', method: 'localocr' }) };
+    }
+    if (String(url).includes('/api/analyze-text')) {
+      return { ok: true, json: async () => ({ results: [{ best_family: 'Songti', font_size: 24, bbox: [12, 12, 90, 36], color: '#222222', weight: 400 }] }) };
+    }
+    throw new Error('no fetch: ' + url);
+  },
   console, Math, Date, JSON, Object, Array, Set, Map, String, Number, Boolean, Error, Promise,
   parseInt, parseFloat, isNaN,
 };
@@ -155,4 +166,18 @@ const near = (a, b, tol) => Math.abs(a - b) <= (tol || 0.51);
   try { W.renderPreview(); } catch (e) { threw = e; }
   assert(!threw, 'rotation + decorations + shadow render without error');
   assert(draws.length === 2, 'shadow + main pass drawn');
+
+  // Auto-detect shows the spinner overlay with the "正在识别中…" message and
+  // hides it again once the regions are back (before the first region's
+  // analysis overlay takes over).
+  loading.calls.length = 0;
+  loading.visible = false;
+  W.WS.regions = [];
+  W.WS.selectedId = null;
+  els.propText.value = '';
+  await W.detectText();
+  assert(loading.calls.includes('ws.recognizing'),
+    'detectText shows spinner with recognizing message');
+  assert(loading.visible === false, 'loading overlay hidden after detection');
+  assert(W.WS.regions.length === 1, 'detectText populates regions');
 })();

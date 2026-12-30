@@ -713,3 +713,14 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 ### 22.3 验证
 - 用户会话 `temp/4745880e-…`（1322×1737，含「陕西安康」）：后端 `/api/replace-region` 最终渲染 dL=+1 px、dT=0、字高 31 vs 原 30（宽 127 vs 132）；预览按 JS 公式算得墨迹左缘 = 346·sc、墨迹中心 = 393.5·sc（与 bbox 完全一致）。
 - 说明：Edge 无头在本机沙箱内无法启动，未能真实截图复测；按 `measureText` 墨迹度量推导 + Node 单测验证。Flask 5001 已重启（任务 mNh0t4）。
+
+---
+
+## 23. 识别时的转圈提示（2026-12-30）
+
+- 现象：图片打开后自动开始 OCR（PP-OCRv6 medium 约 4–5 s），画布期间无任何忙碌反馈，看起来像卡住。
+- 改动：
+  - `app/static/js/workspace.js::detectText`：开始识别时 `showLoading(t('ws.recognizing'))`（复用全局 `#loadingOverlay` 的旋转 spinner 遮罩），拿到结果并建好区域后、`selectRegion` 之前先 `hideLoading()`，避免把首区域的「正在分析字体样式…」遮罩提前关掉；异常时同样关闭；按钮文案仍切到「识别中…」并禁用。
+  - `app/static/js/i18n.js`：新增 `ws.recognizing`（中：`正在识别中…` / 英：`Recognizing text…`）。
+  - `app/templates/index.html`：`i18n.js?v=20261230-loading`、`workspace.js?v=20261230-loading`。
+  - `tests/js/test_preview_ink_align.js` 增补 3 项：`detectText` 调用 `showLoading('ws.recognizing')`、识别结束后遮罩关闭、区域正常填充（13 项全过）。

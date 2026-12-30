@@ -241,6 +241,10 @@
       btn.disabled = true;
       if (lbl) lbl.textContent = t('ws.detecting');
     }
+    // Spinner + "正在识别中…" while OCR runs: opening an image kicks off
+    // detection automatically and OCR takes several seconds, so without a
+    // busy indicator the canvas just sits there looking frozen.
+    showLoading(t('ws.recognizing'));
     try {
       const r = await fetch('/api/auto-detect', {
         method:  'POST',
@@ -266,6 +270,9 @@
         applied:   null,
       }));
       WS.selectedId = null;
+      // Hide before selecting the first region: analyzeRegion shows its own
+      // "正在分析字体样式…" overlay and must not be cancelled by ours.
+      hideLoading();
 
       if (!WS.regions.length) {
         toast(t('msg.no_text_detected'), 'warn');
@@ -280,6 +287,7 @@
       selectRegion(WS.regions[0].id);
       toast(t('msg.detect_ok', { n: WS.regions.length }), 'success');
     } catch (err) {
+      hideLoading();
       toast(err.message, 'error');
     } finally {
       if (btn) {
