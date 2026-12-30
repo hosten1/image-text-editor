@@ -56,14 +56,14 @@ def test_new_engine_available_and_legacy_uninstalled():
 def test_from_new_output_normalises_to_legacy_shape():
     boxes = np.array([[[10, 20], [110, 20], [110, 50], [10, 50]],
                       [[5, 60], [95, 60], [95, 90], [5, 90]]], dtype=np.float32)
-    out = _FakeOut(boxes, ("姓名", "罗永艳"), (0.99, 0.98))
+    out = _FakeOut(boxes, ("姓名", "张三"), (0.99, 0.98))
     res = LocalOCR._from_new_output(out)
     assert len(res) == 2
     poly, text, score = res[0]
     assert text == "姓名"
     assert score == 0.99
     assert poly[0] == [10.0, 20.0] and poly[2] == [110.0, 50.0]
-    assert res[1][1] == "罗永艳"
+    assert res[1][1] == "张三"
 
 
 def test_from_new_output_handles_empty_and_none():

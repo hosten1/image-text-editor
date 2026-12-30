@@ -256,7 +256,7 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 ## 9. 第三轮改造：点选替换工作流 + 字体状态识别修复 + 体检表测试用例（2026-12-28）
 
 > 用户原话：“继续 改造 优化”；“@image#1:1798423420148.png 讲这个表格图作为 测试用例，关键信息已经隐藏”。
-> 测试图片：`tests/assets/form_health_check.png`（518×680 RGB，手机拍打印的“汉滨区第…医院健康体检表”，关键信息已马赛克隐藏；蓝灰偏色/光照渐变/低对比/10–15px 宋体细笔画/整表倾斜约 +1°（表格线右端略低）/红章与红字“所查项目未见异常”）。
+> 测试图片：`tests/assets/form_health_check.png`（518×680 RGB，手机拍打印的“某市…医院健康体检表”，关键信息已马赛克隐藏；蓝灰偏色/光照渐变/低对比/10–15px 宋体细笔画/整表倾斜约 +1°（表格线右端略低）/红章与红字“所查项目未见异常”）。
 
 ### 9.1 新主流程（替换旧的五步向导主入口）
 - **上传 → 自动识别（`/api/auto-detect`，本地 RapidOCR，不调用 Groq）→ 左栏文字列表 + 画布 `.bbox-overlay` 可点击框 → 点选某处 → `/api/analyze-text` 自动采样字体状态 → 右栏属性面板编辑（字体/字号/粗细/斜体/下划线/删除线/字距/行高/旋转/描边/阴影/颜色/对齐）→ `cvText` 实时预览 → 点击“替换”`/api/replace-region`（自动把所选框转笔画级遮罩 → IOPaint LaMa 修复 → 按采样样式渲染新文字）**。
@@ -270,11 +270,11 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 - 现象：`FontSampler.sample` 用 mask 内 Otsu 分出的“文字像素”里混入 1px 表格线，导致 `actual_text_h` 虚高 → `font_size = ink_h × 1.25` 得到 31–33px（真实 13–20px）；`shear_angle` 报 -47°/+43° → `italic=True` 误报；`rotation` 报 ±2–4°；`_match_fonts` 无字形覆盖过滤，选到 `SFArabic/SFCamera/Apple Braille/KohinoorGujarati/Trattatello` 等无中文字形的字体。
 - 修复（`app/font_sampler.py`）：
   - 新增 `@staticmethod _clean_text_mask(mask)`：8-连通域按 `line_kind` 判线（横线 `(hh<=3 and ww>=max(8,3*hh)) or (hh<=5 and ww>=12 and fill<=0.80 and ww>=4*hh)`，竖线对称；`fill=area/(w*h)`）；**非线状且面积 >2 的连通域 <2 个时直接原样返回**（保护单字“一”/纯线场景）；由非线连通域算行/列墨量主带（阈值 15% 峰值，间隙 ≤2 合并取最大带）；删除位于文字带外的线状连通域；保留像素 < max(12, 35% 原墨) 时回退原 mask；保持输入 dtype/数值约定（bool→bool，0/255→0/255）。
-  - 字号：`_estimate_font_size(text, ink_w, ink_h)` —— CJK 字形约占 0.90em 高、1.0em 宽；拉丁约 0.70em 高、0.56em 宽；多字符优先用宽度估计 `(w+0.10*h)/adv`，单字形取 `min(width/0.95, height/0.90)`；无 OCR 文本用 `median(h/0.88, w/0.9)`；夹在 8–400。体检表实测：姓名 15、女 19、陕西安康 17、130/90mmHg 10、58kg 11、血常规… 15、所查项目… 12、医院健康体检表 17、体检结论 13（旧值 30–33）。
+  - 字号：`_estimate_font_size(text, ink_w, ink_h)` —— CJK 字形约占 0.90em 高、1.0em 宽；拉丁约 0.70em 高、0.56em 宽；多字符优先用宽度估计 `(w+0.10*h)/adv`，单字形取 `min(width/0.95, height/0.90)`；无 OCR 文本用 `median(h/0.88, w/0.9)`；夹在 8–400。体检表实测：姓名 15、女 19、陕西西安 17、130/90mmHg 10、58kg 11、血常规… 15、所查项目… 12、医院健康体检表 17、体检结论 13（旧值 30–33）。
   - 斜体：`_estimate_shear_ex(mask)` 投影方差法（s∈[-0.45,0.45] step 0.015 剪切后列投影 `sum(col²)/sum(col)` 与 s≈0 基线比得 `conf`），`sample()` 中 `italic = deg>5 and conf >= (0.08 多字符 / 0.20 单字符)`，否则 `shear_deg=0`。实测：真实斜体字体（Times New Roman Italic/Georgia Italic/Arial Italic/Verdana Italic）conf 0.11–0.36、角度 11–14°；体检表全部框 conf≈0 → `italic=False`；`_estimate_shear()` 保留为兼容包装（conf<0.05 返回 0）。
   - 旋转：`_estimate_rotation(mask, text="")` 仅对长行（墨迹宽 ≥40px 且非空字符 ≥3）估计，角度扫描 -8..8 step 0.5 用行投影平方和，要求 gain ≥ 0.35 且 |角度|≥1.5°，否则 0；约定与 overlay/canvas 一致（**正值 = 顺时针倾斜**，因为 overlay `layer.rotate(-rot)`、canvas `ctx.rotate(+rot)`）；体检表全部框 `rotation=0`。
   - 字体覆盖过滤：`_font_coverage(path)` 用 fontTools `TTFont/TTCollection(lazy=True).getBestCmap()` 生成每 face 的 8KB BMP 位集 + 非 BMP 集合，实例级缓存（全量 370 字体约 1s，之后命中缓存）；`_face_index(path, text, bold)` 剔除不覆盖 OCR 非空白字符的字体（`LastResort` 显式排除；TTCollection 1 面及以上逐个校验），并给 TTC 选面打分（SC/GB/STSong 优先、TC/Interface 降权、regular vs bold）；`_match_fonts` 用 `ImageFont.truetype(path, size, index=face_idx)` 渲染；CJK 文本额外对真正中文字体 +0.08、对 Arial Unicode/NISC18030 -0.05。无 fontTools 时降级不崩（不过滤）。
-  - 体检表实测 `best_family`：姓名→Hiragino Sans GB、女→STHeiti Medium、陕西安康→STHeiti Light、血常规…→Songti、所查项目…→Songti、医院健康体检表→STHeiti Medium、体检结论→STHeiti Medium；`130/90mmllg`/`58kg` 仍为拉丁字体 SFNS/AppleMyungjo（字体形状接近，可接受）。
+  - 体检表实测 `best_family`：姓名→Hiragino Sans GB、女→STHeiti Medium、陕西西安→STHeiti Light、血常规…→Songti、所查项目…→Songti、医院健康体检表→STHeiti Medium、体检结论→STHeiti Medium；`130/90mmllg`/`58kg` 仍为拉丁字体 SFNS/AppleMyungjo（字体形状接近，可接受）。
   - 其他：`sample()` 里 Otsu 阈值段简化为单次 `cv2.threshold`（删掉三个未使用变量）；`_detect_decorations` 返回 Python bool；`_pick_default_family(is_serif, text="")` 对 CJK 文本优先 `Songti/STSong/Hiragino Sans GB/STHeiti/PingFang/Arial Unicode/Noto CJK`。
 
 **问题 B：`text_overlay` 自动适配字号溢出 + 非中文字体渲染豆腐块**
@@ -289,7 +289,7 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 - 改为双极性局部背景归一（形态学闭/开估计纸张背景 + 高斯）→ 各自 Otsu → 在原始灰度上校验（墨迹中位 vs 背景中位差 ≥22、p85-p15 ≤95、墨迹/背景像素各 ≥15）→ 通过者按“墨迹为少数类”排序取最优 → 连通域面积 ≥3 去噪（不再用 2×2 开运算，保 1px 细笔画）→ 覆盖度不在 [0.015, 0.88] 或无可靠极性时回退填充矩形。体检表 12 个框 dil=0 frac 0.11–0.25、dil=2 0.53–0.80。合成白字/黑字极性、空白区回落矩形、单字保护均有测试。
 
 ### 9.3 端到端验证（体检表）
-- `tests/assets/form_health_check.png` → 上传 → `/api/auto-detect`（40 框）→ `/api/analyze-text`（陕西安康 size 17 / italic False / rotation 0 / STHeiti Light；女 19 / STHeiti Medium；结论 12 / Songti）→ 连续 `/api/replace-region`：**女→男**（STHeiti Medium，23px，位置/颜色/底纹融合良好）、**陕西安康→西安市**（STHeiti Light，20px，墨迹 59×19 居中于框内）、**所查项目来见异常→所查项目未见异常**（Songti 12px，红章/斜盖章区域修复后仍可读，颜色偏红为采样自红章像素的 `#957e9a`，属预期采样行为）。
+- `tests/assets/form_health_check.png` → 上传 → `/api/auto-detect`（40 框）→ `/api/analyze-text`（陕西西安 size 17 / italic False / rotation 0 / STHeiti Light；女 19 / STHeiti Medium；结论 12 / Songti）→ 连续 `/api/replace-region`：**女→男**（STHeiti Medium，23px，位置/颜色/底纹融合良好）、**陕西西安→西安市**（STHeiti Light，20px，墨迹 59×19 居中于框内）、**所查项目来见异常→所查项目未见异常**（Songti 12px，红章/斜盖章区域修复后仍可读，颜色偏红为采样自红章像素的 `#957e9a`，属预期采样行为）。
 - 仍存在的已知限制：RapidOCR 把 `130/90mmHg` 认成 `130/90mmllg`、`所查项目未见异常` 认成 `来见异常`（OCR 模型精度，不在本轮范围）；红章区域遮罩会连带盖掉部分红字，inpaint 后颜色变浅。
 
 ### 9.4 新增测试 `tests/test_font_state.py`（28 项，全量 66 passed）
@@ -331,11 +331,11 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
   - 打分 `_slide_glyph_score`：对每个字符，把候选字体在 3× 参考字号渲染成 float alpha glyph（`_glyph_alpha`：`ImageFont.truetype(path, size, index)`，L 画布，`>0.12` 紧裁，`GaussianBlur σ=0.8`），在墨迹 alpha 覆盖率图 `A`（`sample()` 传入的 `ink_alpha`，紧裁到一个墨迹 bbox）上用 `cv2.matchTemplate(A, glyph, TM_CCOEFF_NORMED).max()` 取最佳位置；字号阶梯 `font_size*(0.72,0.80,0.88,0.95,1.0,1.05,1.10)`，逐字取最优，再对字符平均。最多取前 8 个非空字符。
   - CJK 分数校正：名字含 song/heiti/hiragino/pingfang/kaiti/fangsong/noto cjk/stheiti/stson → **+0.04**；arial unicode/nisc18030/lastresort → **−0.06**。
   - `sample()` 把 `ink_alpha=alpha` 传给 `_match_fonts`；匹配到后 `is_serif = _family_is_serif(best_family, is_serif)`（新增：名字含 song/stson/ming/times/georgia/palatino/baskerville/garamond/cambria/constantia/serif/roman/antiqua 且不含 sans/gothic/heiti → True；含 heiti/stheiti/hiragino sans/pingfang/gothic/sans/arial/helvetica/verdana/tahoma/menlo/monaco/courier/andale → False；否则沿用启发式）。
-- 1280 表单实测：女/罗永艳/陕西安康/血常规/房性心律/心肺/结论/姓名 → **Songti**（0.82–0.89），标题与体检时间 → **STHeiti Medium**（0.79–0.85），130/90mmHg → Baskerville 0.875、169cm → Baskerville 0.853、58kg → Georgia 0.754；`is_serif` 宋/黑分离正确。518 资产 `陕西安康` 仍 10–22px、matches 含 song/heiti/hiragino（测试保持通过）。
+- 1280 表单实测：女/张三/陕西西安/血常规/房性心律/心肺/结论/姓名 → **Songti**（0.82–0.89），标题与体检时间 → **STHeiti Medium**（0.79–0.85），130/90mmHg → Baskerville 0.875、169cm → Baskerville 0.853、58kg → Georgia 0.754；`is_serif` 宋/黑分离正确。518 资产 `陕西西安` 仍 10–22px、matches 含 song/heiti/hiragino（测试保持通过）。
 
 ### 10.4 修复 C：auto-fit 只缩不放（`app/text_overlay.py` + `app/static/js/workspace.js`）
 - `add_text` 的 `fit_bbox` 分支：`fitted = _fit_size(...)`，再用 `min(fitted, round(font_size*1.05))` 封顶——长文本仍可缩小，但绝不因 OCR 框带 padding 而放大；前端 `renderPreview` 的 auto-fit 系数同样加 `Math.min(..., 1.05)` 上限。
-- 效果：罗永艳→张三 30→36（原 40），陕西安康→西安市 41→36，血常规 40→36，与周围原字大小一致。
+- 效果：张三→李四 30→36（原 40），陕西西安→西安市 41→36，血常规 40→36，与周围原字大小一致。
 
 ### 10.5 修复 D：剥离印章框/文本框（`app/font_sampler.py`）
 - 新增 `@staticmethod _strip_box_frame(mask)`：在墨迹紧裁 bbox 上按行/列覆盖率从四边向内剥离连续高覆盖线（阈值 0.55，逐行/逐列直到跌破），即“红章矩形框 / 文本框线 / 下划线框”；若剥离后剩余墨迹 <60 px 或 < 原墨 45% 则放弃（保护单字与真实下划线文本）。`sample()` 在 `_clean_text_mask` 之后调用它，再取色/算 density/装饰检测。
@@ -343,8 +343,8 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 - 实测：所查项目未见异常 `underline=False`、weight 700→500、density 0.30→0.26；体检时间/性别/心电图/体检专用章均无误报下划线。盖章字取色仍为红章油墨色（`#927c98`，因原字本身就是红章印泥），属预期。
 
 ### 10.6 端到端验证（1280×1706 表单，`/api/replace-region` 连续替换）
-- 女→男、罗永艳→张三、陕西安康→西安市、130/90mmHg→125/76mmHg、血常规未见明显异常→血常规大致正常、房性心律→窦性心律、心肺隔未见明显异常→心肺未见异常、体检时间 12月24日→12月28日：8 处全部 200，字体/大小/颜色与原文一致，无鬼影，表格线完好；红章/印章区未被误改。
-- 518×680 资产：陕西安康→西安市（STHeiti Light 13px，与周边一致）。
+- 女→男、张三→李四、陕西西安→西安市、130/90mmHg→125/76mmHg、血常规未见明显异常→血常规大致正常、房性心律→窦性心律、心肺隔未见明显异常→心肺未见异常、体检时间 1月1日→1月5日：8 处全部 200，字体/大小/颜色与原文一致，无鬼影，表格线完好；红章/印章区未被误改。
+- 518×680 资产：陕西西安→西安市（STHeiti Light 13px，与周边一致）。
 - 单次 replace-region 端到端 ≈2.3s（其中采样字体匹配为主，IOPaint 已不参与平坦纸面）。
 
 ### 10.7 测试与交接
@@ -624,7 +624,7 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 
 ### 19.3 验证
 - 算法：合成网格 +3°/-3°/+1.1°/-2.5°/+6°/0° 估计分别为 -2.99/+3.04/-1.0/+2.48/-6.02/0.0，转正后残余角 0.0；真实图 `/api/upload` 返回 `deskew_angle=-1.38`，尺寸 1706×1280 → 1322×1737（竖版扩展画布）。
-- 端到端（Flask 5001 + IOPaint 8080）：上传原图 → 自动识别 44 个区域（localocr）识别框全部贴合转正后的文字与表格线（`/tmp/ui-shots/e2e/boxes_deskewed.png`）→ `/api/replace-region` 替换 `罗永艳→张三`、`130/90mmHg→120/80mmHg`、`汉滨区第三人民医院健康体检表→汉滨区第二人民医院健康体检表`，字体/字号/字重匹配自然、基线水平（`/tmp/ui-shots/e2e/replace_cmp.png`、`result_small.png`）。
+- 端到端（Flask 5001 + IOPaint 8080）：上传原图 → 自动识别 44 个区域（localocr）识别框全部贴合转正后的文字与表格线（`/tmp/ui-shots/e2e/boxes_deskewed.png`）→ `/api/replace-region` 替换 `张三→李四`、`130/90mmHg→120/80mmHg`、`某市人民医院健康体检表→某市第二人民医院健康体检表`，字体/字号/字重匹配自然、基线水平（`/tmp/ui-shots/e2e/replace_cmp.png`、`result_small.png`）。
 - 测试：新增 `tests/test_deskew.py` 14 项（已知倾角回收、平直/空白/小图返回 0、灰度输入、转正后残差、内容像素不丢失、已正图 no-op、超 10° 不转、`/api/upload` 返回角度/尺寸/落盘图已转正、平直图返回 0）；`pytest -q` **113 passed**；`node tests/js/test_workspace_view_preview.js` 全过。
 - 说明：「查找替换」(`/api/replace-word`) 走各自的逐区域旋转纠正，未接入整图转正。
 
@@ -652,7 +652,7 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 ### 20.3 验证（真实体检表，转正后 1322×1737）
 - 新引擎：`rapidocr 3.10.1 (det=PP-OCRv6/medium, rec=PP-OCRv6/medium, cls=True)`，44 行文本；冷启 3.98 s / 热推理 3.35 s（旧 v4：冷 0.72 s / 热 0.73 s，约 4.6×）。
 - 文本对比（44 行）：`心肺隔→心肺膈`（医学术语正确）、`划“/，→划“/”，`（补全右引号）等 3 处变准；`左一/右一→左-/右-` 2 处变差；其余为框配对差异或印章区噪声。
-- 端到端：上传 → 自动转正 `-1.38°` → `/api/auto-detect` 4.96 s（旧约 2.0 s）、`method=localocr`、44 区域 → `/api/replace-region` 替换 `罗永艳→张三`(Songti 33)、`130/90mmHg→120/80mmHg`(Baskerville 34)、标题 `第三→第二人民医院`(STHeiti Medium 45) 均正常。
+- 端到端：上传 → 自动转正 `-1.38°` → `/api/auto-detect` 4.96 s（旧约 2.0 s）、`method=localocr`、44 区域 → `/api/replace-region` 替换 `张三→李四`(Songti 33)、`130/90mmHg→120/80mmHg`(Baskerville 34)、标题 `第三→第二人民医院`(STHeiti Medium 45) 均正常。
 - 测试：新增 `tests/test_local_ocr.py` 6 项（默认配置指向 `models/rapidocr`、环境变量覆盖、新引擎可用且旧包已卸载、输出归一化/空结果、无引擎时返回空）；`pytest -q` **119 passed**；`node tests/js/test_workspace_view_preview.js` 全过。Flask 已重启（5001）。
 - 性能备注：medium 比 v4 慢约 2.6 s/张；如需更快可设 `OCR_MODEL_TYPE=small`（仍 PP-OCRv6）。
 
@@ -662,7 +662,7 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 
 ### 21.1 现象
 - 截图（ModelScope 页面，566×558）标题 `RapidOCR` 替换后被判成 `Andale Mono`（等宽体），粗细、字宽都明显不像；体检表 44 个区域里 `性别/联系电话/无/2、本体检报告…` 等 CJK 标签被判成 `STHeiti Light` / `ヒラギノ角ゴシック`。
-- 替换后的文字整体比原字**偏左上**：体检表实测 6 个区域新墨迹左边缘比原墨迹左移 9–14 px（`性别 -9 / 女 -14 / 姓名 -11 / 无 -14 / 体检时间 -6 / 32岁 -14`），垂直方向偏差仅 0–1 px。
+- 替换后的文字整体比原字**偏左上**：体检表实测 6 个区域新墨迹左边缘比原墨迹左移 9–14 px（`性别 -9 / 女 -14 / 姓名 -11 / 无 -14 / 体检时间 -6 / 30岁 -14`），垂直方向偏差仅 0–1 px。
 
 ### 21.2 根因
 - 字体候选：`LATIN_FONT_CANDIDATES` 缺 SFNS/Geneva/Serif 等系统无衬线；名字比较用 `name.strip().lower()` 对 `"Helvetica Neue"` 这类带空格键匹配不到；粗体行（`weight>=600`）仍用 Regular 字面比对，逐字滑窗 NCC 对等宽体有偏好（Andale Mono 0.737 胜出）。
@@ -686,7 +686,7 @@ source venv_app/bin/activate && python -m pytest -q   # 38 passed
 - 截图标题 `RapidOCR`：候选从 `Andale Mono 0.737` 变为 `DIN Alternate Bold 0.752 / SFNSRounded 0.747 / SFNS 0.746 / STHeiti Medium 0.744 / DIN Condensed Bold 0.742 / Geneva 0.731`（近似平局，DIN Alternate Bold 观感最接近原图粗无衬线；SFNS 为可变字体，PIL 不支持 `set_variation_by_name`，选中会画成 Regular 偏细，故未加先验）。
 - 真实体检表回归（44 区域）：42 `Songti` + 1 `STHeiti Medium`（标题）+ 1 `Baskerville`（`130/90mmHg`，历史已知），CJK 标签不再误判。
 - 墨迹对齐（体检表 6 区域，同文替换，以去字背景为参照测墨迹框）：
-  - 左边缘偏差 `dL`：`-9/-14/-11/-14/-6/-14` → **`+1/+3/+2/+2/+4/+2`**；上边缘 `dT`：0~+1 → 0~-1；右边缘仍因替换字体略窄短 2~31 px（`体检时间：2026年12月24日` OCR 文本无空格，原图有空格，属预期）。
+  - 左边缘偏差 `dL`：`-9/-14/-11/-14/-6/-14` → **`+1/+3/+2/+2/+4/+2`**；上边缘 `dT`：0~+1 → 0~-1；右边缘仍因替换字体略窄短 2~31 px（`体检时间：2026年1月1日` OCR 文本无空格，原图有空格，属预期）。
   - 截图标题：`dL` 由 -1 → +3（采样器 `bbox` 左缘 109 比真实墨迹 106 严 3 px），垂直 0。
 - 端到端 Flask 5001 已重启并验证 `/api/upload`、`/api/replace-region`（`temp/b00dfacd-…`、`temp/1a58dd11-…`），对比图 `/tmp/ui-shots/e2e/{title_cmp2,xingbie_cmp,tijian_cmp}.png`。
-- 已知残留：① 同文替换时新字宽度略窄（字体近似，最大 `32岁` 57 vs 70 px、`体检时间…` 273 vs 308 px）；② `130/90mmHg` 仍判 `Baskerville`；③ 前端字体卡片仍把 NCC 分数显示为百分比（建议改文案为「相似度」）。
+- 已知残留：① 同文替换时新字宽度略窄（字体近似，最大 `30岁` 57 vs 70 px、`体检时间…` 273 vs 308 px）；② `130/90mmHg` 仍判 `Baskerville`；③ 前端字体卡片仍把 NCC 分数显示为百分比（建议改文案为「相似度」）。

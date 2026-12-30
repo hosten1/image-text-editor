@@ -25,7 +25,7 @@ ASSET = Path(__file__).resolve().parent / "assets" / "form_health_check.png"
 @pytest.fixture(scope="module")
 def cjk_font():
     t = TextOverlay()
-    return t._load_font("Songti", 20, False, False, "陕西安康西安市")
+    return t._load_font("Songti", 20, False, False, "陕西西安西安市")
 
 
 def _render_text(text, font, size=20, shear=0.0, rotate=0.0, pad=12):
@@ -153,7 +153,7 @@ def test_clean_text_mask_tiny_mask_is_noop():
 # ── FontSampler._estimate_font_size ──────────────────────────
 def test_estimate_font_size_cjk_by_width():
     # 4 CJK chars, 60x18 ink → em ≈ 15–16
-    s = FontSampler._estimate_font_size("陕西安康", 60, 18)
+    s = FontSampler._estimate_font_size("陕西西安", 60, 18)
     assert 13 <= s <= 18
 
 
@@ -170,7 +170,7 @@ def test_estimate_font_size_falls_back_without_text():
 
 # ── FontSampler._estimate_shear_ex / _estimate_shear ─────────
 def test_estimate_shear_upright_has_low_confidence(cjk_font):
-    m = _render_text("陕西安康", cjk_font)
+    m = _render_text("陕西西安", cjk_font)
     deg, conf = FontSampler._estimate_shear_ex(m)
     assert conf < 0.08
     assert FontSampler._estimate_shear(m) == 0.0
@@ -198,16 +198,16 @@ def test_estimate_rotation_short_mask_returns_zero():
 
 
 def test_estimate_rotation_long_line_straight_is_zero(cjk_font):
-    m = _render_text("汉滨区第三人民医院", cjk_font)
-    assert FontSampler._estimate_rotation(m, "汉滨区第三人民医院") == 0.0
+    m = _render_text("某某市人民医院体检表", cjk_font)
+    assert FontSampler._estimate_rotation(m, "某某市人民医院体检表") == 0.0
 
 
 def test_estimate_rotation_detects_clear_tilt(cjk_font):
     # PIL rotate positive = counter-clockwise on screen; the overlay rotation
     # convention is positive = clockwise, so a CCW-tilted line reports a
     # negative angle of the same magnitude.
-    m = _render_text("汉滨区第三人民医院", cjk_font, rotate=6.0)
-    rot = FontSampler._estimate_rotation(m, "汉滨区第三人民医院")
+    m = _render_text("某某市人民医院体检表", cjk_font, rotate=6.0)
+    rot = FontSampler._estimate_rotation(m, "某某市人民医院体检表")
     assert rot < -3.0   # magnitude and sign
 
 
@@ -240,7 +240,7 @@ def test_fonts_without_glyphs_are_filtered():
     if latin_path is None:
         pytest.skip("no Arial-like font on host")
     s = FontSampler()
-    assert s._face_index(latin_path, "陕西安康") is None
+    assert s._face_index(latin_path, "陕西西安") is None
 
 
 def test_cjk_font_is_covered_and_face_index_valid():
@@ -254,7 +254,7 @@ def test_cjk_font_is_covered_and_face_index_valid():
     if path is None:
         pytest.skip("no Songti on host")
     s = FontSampler()
-    idx = s._face_index(path, "陕西安康")
+    idx = s._face_index(path, "陕西西安")
     assert idx is not None and idx >= 0
     f = ImageFont.truetype(str(path), 20, index=idx)
     assert f.getmask("陕").getbbox() is not None
@@ -329,8 +329,8 @@ def test_form_asset_analyze_fields():
     from PIL import Image as PILImage
     img = np.array(PILImage.open(ASSET).convert("RGB"))
     s = FontSampler()
-    # 陕西安康 box from the form
-    box = [137, 152, 200, 177]
+    # 既往病史 box from the form (hometown/name cells are mosaicked)
+    box = [95, 235, 190, 260]
     m = refine_box_to_mask(img, box, dilate=2)
     assert m.any()
     frac = (m > 0).sum() / float((box[2] - box[0]) * (box[3] - box[1]))
@@ -339,7 +339,7 @@ def test_form_asset_analyze_fields():
     out_img = Path("/tmp/_pytest_form_sample.png")
     Image.fromarray(m).save(out_mask)
     res = s.sample(ASSET, out_mask, out_img, n_font_matches=3,
-                   ocr_hint="陕西安康")
+                   ocr_hint="既往病史")
     assert 10 <= res["font_size"] <= 22
     assert res["italic"] is False
     assert abs(res["rotation"]) < 1.0
@@ -812,6 +812,6 @@ def test_refine_letter_spacing_detects_tracked_label():
                                   300, 82.0, 0.0)
     assert ls is not None and 10.0 <= ls <= 20.0, ls
     # untracked 3-char name: no extra spacing
-    ls2 = s._refine_letter_spacing("罗永艳", "Songti", 32, False, False,
+    ls2 = s._refine_letter_spacing("张三丰", "Songti", 32, False, False,
                                    300, 88.0, 0.0)
     assert ls2 == 0.0 or ls2 is None, ls2
